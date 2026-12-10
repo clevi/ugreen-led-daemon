@@ -1,0 +1,26 @@
+  pool: hdd
+ state: DEGRADED
+status: One or more devices is currently being resilvered.  The pool will
+	continue to function, possibly in a degraded state.
+action: Wait for the resilver to complete.
+  scan: resilver in progress since Thu Dec 10 01:02:03 2026
+	3.10T / 40.1T scanned at 2.01G/s, 1.20T / 40.1T issued at 800M/s
+	300G resilvered, 2.99% done, 14:10:00 to go
+config:
+
+	NAME                       STATE     READ WRITE CKSUM
+	hdd                        DEGRADED     0     0     0
+	  raidz2-0                 DEGRADED     0     0     0
+	    /dev/sda1              ONLINE       0     0     0
+	    replacing-1            DEGRADED     0     0     0
+	      1234567890123456789  UNAVAIL      0     0     0  was /dev/sdb1
+	      /dev/sdg1            ONLINE       0     0     0  (resilvering)
+	    /dev/sdc1              ONLINE       0     0     0
+	    /dev/sdd1              FAULTED      3   120     0  too many errors
+	logs
+	  /dev/nvme0n1p1           ONLINE       0     0     0
+	spares
+	  /dev/sdh1                AVAIL
+	  /dev/sdi1                INUSE     currently in use
+
+errors: No known data errors

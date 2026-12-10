@@ -1,0 +1,167 @@
+package sources
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/clevi/ugreen-led-daemon/internal/rules"
+)
+
+func TestParseZpoolStatusScrub(t *testing.T) {
+	z, err := ParseZpoolStatus(readTestdata(t, "zpool-status-scrub.txt"))
+	if err != nil {
+		t.Fatalf("ParseZpoolStatus returned error: %v", err)
+	}
+	want := []Pool{
+		{Name: "boot-pool", State: "ONLINE"},
+		{Name: "hdd", State: "ONLINE", Scrubbing: true},
+	}
+	if !slices.Equal(z.Pools, want) {
+		t.Errorf("Pools = %+v, want %+v", z.Pools, want)
+	}
+	wantDevices := map[string]string{
+		"/dev/sde3": "ONLINE", "/dev/sdf3": "ONLINE",
+		"/dev/sda1": "ONLINE", "/dev/sdb1": "ONLINE", "/dev/sdc1": "ONLINE", "/dev/sdd1": "ONLINE",
+	}
+	if len(z.Devices) != len(wantDevices) {
+		t.Errorf("Devices = %v, want %v", z.Devices, wantDevices)
+	}
+	for path, state := range wantDevices {
+		if z.Devices[path] != state {
+			t.Errorf("Devices[%q] = %q, want %q", path, z.Devices[path], state)
+		}
+	}
+	if got, want := z.PoolsSummary(), (rules.Pools{Scrubbing: true}); got != want {
+		t.Errorf("PoolsSummary() = %+v, want %+v", got, want)
+	}
+}
+
+func TestParseZpoolStatusResilver(t *testing.T) {
+	z, err := ParseZpoolStatus(readTestdata(t, "zpool-status-resilver.txt"))
+	if err != nil {
+		t.Fatalf("ParseZpoolStatus returned error: %v", err)
+	}
+	want := []Pool{{Name: "hdd", State: "DEGRADED", Resilvering: true}}
+	if !slices.Equal(z.Pools, want) {
+		t.Errorf("Pools = %+v, want %+v", z.Pools, want)
+	}
+	wantDevices := map[string]string{
+		"/dev/sda1": "ONLINE", "/dev/sdg1": "ONLINE", "/dev/sdc1": "ONLINE",
+		"/dev/sdd1": "FAULTED", "/dev/nvme0n1p1": "ONLINE",
+		"/dev/sdh1": "AVAIL", "/dev/sdi1": "INUSE",
+	}
+	if len(z.Devices) != len(wantDevices) {
+		t.Errorf("Devices = %v, want %v", z.Devices, wantDevices)
+	}
+	for path, state := range wantDevices {
+		if z.Devices[path] != state {
+			t.Errorf("Devices[%q] = %q, want %q", path, z.Devices[path], state)
+		}
+	}
+	if got, want := z.PoolsSummary(), (rules.Pools{Unhealthy: true, Resilvering: true}); got != want {
+		t.Errorf("PoolsSummary() = %+v, want %+v", got, want)
+	}
+}
+
+func TestParseZpoolStatusNoPools(t *testing.T) {
+	z, err := ParseZpoolStatus(readTestdata(t, "zpool-status-none.txt"))
+	if err != nil || len(z.Pools) != 0 || len(z.Devices) != 0 {
+		t.Errorf("ParseZpoolStatus(no pools) = %+v, %v, want empty, nil", z, err)
+	}
+	if got := z.PoolsSummary(); got != (rules.Pools{}) {
+		t.Errorf("PoolsSummary() = %+v, want all false", got)
+	}
+}
+
+func TestParseZpoolStatusErrors(t *testing.T) {
+	for _, in := range []string{
+		"",
+		"cannot open 'hdd': no such pool\n",
+		"  pool: hdd\nconfig:\n",
+	} {
+		if z, err := ParseZpoolStatus([]byte(in)); err == nil {
+			t.Errorf("ParseZpoolStatus(%q) = %+v, want error", in, z)
+		}
+	}
+}
+
+func TestParseZpoolStatusScanStates(t *testing.T) {
+	tests := []struct {
+		scan                   string
+		scrubbing, resilvering bool
+	}{
+		{"scrub in progress since Thu Dec 10 00:00:01 2026", true, false},
+		{"resilver in progress since Thu Dec 10 00:00:01 2026", false, true},
+		{"scrub paused since Thu Dec 10 00:00:01 2026", false, false},
+		{"scrub repaired 0B in 00:00:12 with 0 errors on Sun Dec  6 03:45:13 2026", false, false},
+		{"resilvered 1.2T in 05:00:00 with 0 errors on Sun Dec  6 03:45:13 2026", false, false},
+		{"none requested", false, false},
+	}
+	for _, tc := range tests {
+		in := "  pool: hdd\n state: ONLINE\n  scan: " + tc.scan + "\nconfig:\n"
+		z, err := ParseZpoolStatus([]byte(in))
+		if err != nil {
+			t.Errorf("ParseZpoolStatus(scan %q) returned error: %v", tc.scan, err)
+			continue
+		}
+		if p := z.Pools[0]; p.Scrubbing != tc.scrubbing || p.Resilvering != tc.resilvering {
+			t.Errorf("scan %q: scrubbing, resilvering = %v, %v, want %v, %v", tc.scan, p.Scrubbing, p.Resilvering, tc.scrubbing, tc.resilvering)
+		}
+	}
+}
+
+func TestDiskZFS(t *testing.T) {
+	z, err := ParseZpoolStatus(readTestdata(t, "zpool-status-resilver.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	drives := Drives{DiskOf: map[string]string{
+		"sda": "sda", "sda1": "sda",
+		"sdc1": "sdc", "sdd1": "sdd", "sdg1": "sdg",
+		"sdh1": "sdh", "sdi1": "sdi",
+		"sdj":       "sdj",
+		"nvme0n1p1": "nvme0n1",
+	}}
+	tests := map[string]rules.ZFSState{
+		"sda":     rules.ZFSOnline,
+		"sdc":     rules.ZFSOnline,
+		"sdd":     rules.ZFSUnhealthy, // FAULTED
+		"sdg":     rules.ZFSOnline,    // resilvering in
+		"sdh":     rules.ZFSOnline,    // available spare
+		"sdi":     rules.ZFSOnline,    // spare in use
+		"sdj":     rules.NotInPool,
+		"nvme0n1": rules.ZFSOnline, // log device
+		"sdb":     rules.NotInPool, // the removed drive only shows as "was /dev/sdb1"
+	}
+	for disk, want := range tests {
+		if got := z.DiskZFS(disk, drives); got != want {
+			t.Errorf("DiskZFS(%q) = %v, want %v", disk, got, want)
+		}
+	}
+}
+
+func TestDiskZFSWorstPartitionWins(t *testing.T) {
+	z := Zpool{Devices: map[string]string{"/dev/sda1": "ONLINE", "/dev/sda2": "DEGRADED"}}
+	drives := Drives{DiskOf: map[string]string{"sda1": "sda", "sda2": "sda"}}
+	if got := z.DiskZFS("sda", drives); got != rules.ZFSUnhealthy {
+		t.Errorf("DiskZFS(sda) = %v, want unhealthy", got)
+	}
+}
+
+func TestReadZpool(t *testing.T) {
+	f := &fakeRunner{out: readTestdata(t, "zpool-status-scrub.txt")}
+	z, err := ReadZpool(context.Background(), f.run)
+	if err != nil || len(z.Pools) != 2 {
+		t.Errorf("ReadZpool() = %+v, %v, want 2 pools", z, err)
+	}
+	if want := append([]string{"zpool"}, ZpoolArgs...); !slices.Equal(f.got, want) {
+		t.Errorf("ReadZpool ran %q, want %q", f.got, want)
+	}
+	f = &fakeRunner{err: errors.New("exit status 1")}
+	if _, err := ReadZpool(context.Background(), f.run); err == nil || !strings.Contains(err.Error(), "running zpool status") {
+		t.Errorf("ReadZpool with a failing zpool: error = %v", err)
+	}
+}

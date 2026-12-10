@@ -66,6 +66,12 @@ Details:
 - **`smartctl`'s exit status is a bit mask** that is often non-zero for a
   healthy drive (it also flags old errors in the drive's log), so it only
   matters when the output has no temperature.
+- **ZFS device states:** a disk takes the worst state of its partitions in
+  any pool. `ONLINE`, and `AVAIL` or `INUSE` for a hot spare, are healthy;
+  anything else is `FAULT`. A drive ZFS has lost shows only by GUID ("was
+  /dev/sdb1"), which isn't matched, since that name may now belong to
+  another drive; the bay is `FAULT` anyway because its serial has no device.
+  A scan is running when its line says "in progress"; a paused scrub isn't.
 - **`lsblk` maps partitions to disks:** each device's `PKNAME` is followed
   up to a `disk`, so `sda1` in `zpool status` belongs to `sda`. Only whole
   disks are matched by serial.
