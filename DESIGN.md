@@ -225,7 +225,8 @@ touching the LEDs.
 - **Tests:** table tests for every rule in the README, and parsers tested on
   captured `zpool status`, `smartctl` and `/proc` output in `testdata/`. No
   test touches real hardware.
-- **CI:** `gofmt`, `go vet`, `staticcheck` and `go test` on every pull request.
+- **CI:** `gofmt`, `go vet`, `staticcheck`, `go test`, the static build and
+  `markdownlint-cli2` on every pull request.
 - **Releases:** tagging `vX.Y.Z` builds the binary and publishes it with a
   `SHA256SUMS` file on the GitHub release.
 
@@ -234,7 +235,7 @@ touching the LEDs.
 Each step is its own pull request, with tests, and leaves `main` working.
 
 1. **Skeleton:** Go module `github.com/clevi/ugreen-led-daemon`, the layout
-   above, CI (`gofmt`, `go vet`, `staticcheck`, `go test`), `--version`.
+   above, CI (as above), `--version`.
 2. **Settings:** `internal/config` with every setting, default and rule in
    the README and [Validation](#validation), and `--config`.
 3. **Rules:** `internal/rules`: states by priority, levels, activity on top,

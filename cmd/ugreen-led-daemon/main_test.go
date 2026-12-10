@@ -2,11 +2,21 @@ package main
 
 import (
 	"bytes"
+	"runtime/debug"
 	"strings"
 	"testing"
 )
 
+// setVersion sets the linker version for one test.
+func setVersion(t *testing.T, v string) {
+	t.Helper()
+	orig := version
+	version = v
+	t.Cleanup(func() { version = orig })
+}
+
 func TestRun(t *testing.T) {
+	setVersion(t, "v1.2.3")
 	tests := []struct {
 		name           string
 		args           []string
@@ -18,13 +28,13 @@ func TestRun(t *testing.T) {
 			name:       "double-dash version",
 			args:       []string{"--version"},
 			wantCode:   0,
-			wantStdout: "ugreen-led-daemon dev\n",
+			wantStdout: "ugreen-led-daemon v1.2.3\n",
 		},
 		{
 			name:       "single-dash version",
 			args:       []string{"-version"},
 			wantCode:   0,
-			wantStdout: "ugreen-led-daemon dev\n",
+			wantStdout: "ugreen-led-daemon v1.2.3\n",
 		},
 		{
 			name:           "help flag",
@@ -74,22 +84,31 @@ func TestRun(t *testing.T) {
 	}
 }
 
-func TestRunVersionOverride(t *testing.T) {
-	orig := version
-	version = "v0.1.0"
-	t.Cleanup(func() { version = orig })
-
-	var stdout, stderr bytes.Buffer
-	gotCode := run([]string{"--version"}, &stdout, &stderr)
-
-	if gotCode != 0 {
-		t.Fatalf("run(--version) code = %d, want 0 (stderr=%q)", gotCode, stderr.String())
+func TestVersionString(t *testing.T) {
+	withVersion := func(v string) func() (*debug.BuildInfo, bool) {
+		return func() (*debug.BuildInfo, bool) {
+			return &debug.BuildInfo{Main: debug.Module{Version: v}}, true
+		}
 	}
-	want := "ugreen-led-daemon v0.1.0\n"
-	if got := stdout.String(); got != want {
-		t.Errorf("run(--version) stdout = %q, want %q", got, want)
+	noInfo := func() (*debug.BuildInfo, bool) { return nil, false }
+
+	tests := []struct {
+		name          string
+		linked        string
+		readBuildInfo func() (*debug.BuildInfo, bool)
+		want          string
+	}{
+		{"linker version wins", "v0.1.0", withVersion("v0.0.9"), "v0.1.0"},
+		{"go install version", "", withVersion("v0.2.0"), "v0.2.0"},
+		{"local build", "", withVersion("(devel)"), "dev"},
+		{"empty module version", "", withVersion(""), "dev"},
+		{"no build info", "", noInfo, "dev"},
 	}
-	if got := stderr.String(); got != "" {
-		t.Errorf("run(--version) stderr = %q, want empty", got)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := versionString(tc.linked, tc.readBuildInfo); got != tc.want {
+				t.Errorf("versionString(%q, ...) = %q, want %q", tc.linked, got, tc.want)
+			}
+		})
 	}
 }
