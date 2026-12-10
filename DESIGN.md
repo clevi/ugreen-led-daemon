@@ -146,8 +146,12 @@ by systemd, that exists only in memory and is recreated at every boot.
 - **Managing it:** `systemctl status ugreen-led-daemon`,
   `systemctl restart ugreen-led-daemon` (after changing the env file) and
   `journalctl -u ugreen-led-daemon` all work as for any service.
-- **Logs:** to stderr, which systemd sends to the journal: one line per state
-  change or error, never per tick.
+- **Logs:** to stderr, which systemd sends to the journal. The daemon logs
+  startup, each LED state change and errors. It never logs activity or
+  ticks. An error that repeats (a failing `smartctl`, say) is logged the
+  first time, then summarized as "repeated N times" at most every 10 minutes.
+  That's a few lines a day in normal use. The journal rotates itself within
+  the size limits the OS sets, so there's no log file to clean up.
 - **Stopping:** on `SIGTERM` (`systemctl stop`) it exits and leaves the LEDs
   as they are, so a restart doesn't flash them.
 
