@@ -1,0 +1,5 @@
+# markdownlint settings: 80-column prose; tables and code blocks may be wider.
+MD013:
+  line_length: 80
+  tables: false
+  code_blocks: false
