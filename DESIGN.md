@@ -117,17 +117,43 @@ another LED script at the same time.
 
 ## Running on TrueNAS
 
-- **Where it lives:** TrueNAS's boot pool can't run programs, so the binary
-  (and the downloaded CLI) go on a dataset, such as `/mnt/<pool>/tools`.
-- **Starting:** a TrueNAS post-init script starts it in the background with
-  its settings as environment variables.
-- **Staying up:** a cron job every few minutes starts it again if it isn't
-  running. A lock file (`/run/ugreen-led-daemon.lock`) keeps it to one
-  instance, so the cron job can't start a second.
-- **Logs:** to stderr, one line per state change or error, never per tick.
-  The start command pipes them to syslog (`logger -t ugreen-led-daemon`).
-- **Stopping:** on `SIGTERM` it exits and leaves the LEDs as they are, so a
-  restart doesn't flash them.
+TrueNAS replaces its system files on every update, so a service file
+installed in `/etc/systemd` would silently disappear. What survives updates
+is TrueNAS's own configuration, including Init/Shutdown Scripts. So the
+daemon runs as a **transient systemd service**: a real service, supervised
+by systemd, that exists only in memory and is recreated at every boot.
+
+- **Where it lives:** TrueNAS's boot pool can't run programs, so the binary,
+  the downloaded CLI and an env file of settings go on a dataset, such as
+  `/mnt/<pool>/tools`.
+- **Starting:** a TrueNAS post-init script, run at every boot, checks the
+  binary's sha256 and then starts it with `systemd-run`:
+
+  ```sh
+  systemd-run --unit=ugreen-led-daemon \
+    -p Restart=always -p RestartSec=5 \
+    -p EnvironmentFile=/mnt/<pool>/tools/ugreen-led-daemon.env \
+    /mnt/<pool>/tools/ugreen-led-daemon
+  ```
+
+- **Staying up:** systemd restarts it 5 seconds after any crash. A lock file
+  (`/run/ugreen-led-daemon.lock`) still guards against a second copy started
+  by hand.
+- **After a reboot:** the transient service is gone with the old boot, and
+  the post-init script creates it again. The pool holding the binary must be
+  unlocked by then, which is automatic for key-encrypted pools; with a
+  passphrase, run the script by hand after unlocking.
+- **Managing it:** `systemctl status ugreen-led-daemon`,
+  `systemctl restart ugreen-led-daemon` (after changing the env file) and
+  `journalctl -u ugreen-led-daemon` all work as for any service.
+- **Logs:** to stderr, which systemd sends to the journal: one line per state
+  change or error, never per tick.
+- **Stopping:** on `SIGTERM` (`systemctl stop`) it exits and leaves the LEDs
+  as they are, so a restart doesn't flash them.
+
+Not a TrueNAS App: it needs the host's I²C bus, `/proc`, `/sys`, `zpool` and
+`smartctl`, which in a container would mean a privileged container with host
+tools mounted in.
 
 How the binary gets onto the NAS and with which settings is up to the
 deployment. For Cole's NAS that's
