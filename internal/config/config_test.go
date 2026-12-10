@@ -345,3 +345,20 @@ func TestParseClock(t *testing.T) {
 		}
 	}
 }
+
+func TestLookParamsAndThresholds(t *testing.T) {
+	s := mustParse(t, env("ULD_TEMP_UNIT=F", "ULD_BRIGHTNESS=200", "ULD_NIGHT_BRIGHTNESS=0", "ULD_NIGHT_OVERRIDE_LEVEL=warning", "ULD_NET_ACTIVITY_EFFECT=flicker", "ULD_DISK_OK_COLOR=cyan"), "")
+	p := s.LookParams()
+	if p.Brightness != 200 || p.NightBrightness != 0 || p.NightOverride != rules.LevelWarning {
+		t.Errorf("LookParams() brightness = %d/%d/%v, want 200/0/warning", p.Brightness, p.NightBrightness, p.NightOverride)
+	}
+	if p.NetActivity.Effect != rules.ActivityFlicker || p.DiskActivity.Effect != rules.ActivityBlink {
+		t.Errorf("LookParams() activity = %v/%v, want blink/flicker", p.DiskActivity.Effect, p.NetActivity.Effect)
+	}
+	if got := p.Styles[rules.DiskOK].Color; got != (rules.Color{G: 255, B: 255}) {
+		t.Errorf("LookParams().Styles[DiskOK].Color = %v, want cyan", got)
+	}
+	if got, want := s.Thresholds(), (rules.Thresholds{Unit: rules.Fahrenheit, Warm: 113, Hot: 122}); got != want {
+		t.Errorf("Thresholds() = %+v, want %+v", got, want)
+	}
+}

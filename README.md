@@ -52,7 +52,7 @@ a down link never shows activity, so activity can't hide a problem.
 | Effect | Looks like |
 | --- | --- |
 | `blink` | A steady blink from the LED controller while there's activity |
-| `flicker` | On or off every `ULD_ACTIVITY_MS`, following the real I/O, like a PC drive light |
+| `flicker` | Dark and lit on alternate `ULD_ACTIVITY_MS` ticks while there's I/O, following the real I/O, like a network port light |
 | `off` | Activity isn't shown |
 
 ### Levels
