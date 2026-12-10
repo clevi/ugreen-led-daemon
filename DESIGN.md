@@ -106,6 +106,23 @@ binary next to itself unless `ULD_CLI` points at one. It sets
 `UGREEN_LEDS_WRITE_PROTOCOL=smbus-block`, which the DXP4800 GT needs, and
 loads `i2c-dev` if it isn't loaded.
 
+Pinned release and how each look maps to CLI flags:
+
+| | |
+| --- | --- |
+| Release | [`v0.4-beta`](https://github.com/miskcoo/ugreen_leds_controller/releases/tag/v0.4-beta), the first with DXP4800 GT support (experimental) |
+| Asset | `ugreen_leds_cli` |
+| sha256 | `415ef659b0cf5569184abe7f946dbda90ef7c03db4043fbe84e382127b928723` (checked 2026-12-09) |
+| LED names | `power`, `netdev`, `disk1` to `disk8`; bay N is `diskN` |
+| Color `off` | `ugreen_leds_cli <led> -off` |
+| `solid` | `ugreen_leds_cli <led> -on -color R G B -brightness B` |
+| `blink` | the same, plus `-blink T_ON T_OFF` (from `ULD_BLINK_MS`) |
+| `breath` | the same, plus `-breath T_ON T_OFF` (from `ULD_BREATH_MS`) |
+
+Brightness must be set on every write: the GT leaves its LEDs at brightness 0
+after its startup pattern. At startup the daemon writes every LED once, so
+the panel matches its state even if something else changed it.
+
 **Later: direct I²C.** The controller is at address `0x3a` on the SMBus
 adapter, and each LED is set by a 12-byte write with a checksum (documented
 upstream). Writing that from Go with the device kept open removes the
@@ -165,6 +182,23 @@ deployment. For Cole's NAS that's
 release by version and sha256, and the init script checks the binary before
 running it.
 
+## Validation
+
+Settings are checked once at startup; any failure exits with status 2 and a
+message naming the variable and what's allowed. Beyond types and the allowed
+values in the README:
+
+- `ULD_BAYS` has 1 to 8 entries, at least one non-empty, with no serial twice.
+- `ULD_NET_IF` has at least one interface; interfaces that don't exist are
+  an error at startup (a link that later drops is `DOWN`, not an error).
+- `ULD_TEMP_WARM` is below `ULD_TEMP_HOT`.
+- Brightness values are 0 to 255; timings are whole numbers of at least 1.
+- `ULD_NIGHT_START` and `ULD_NIGHT_END` are both set or both unset, in
+  `HH:MM`, and different. Night uses the system's local time zone.
+- The config file has one `KEY=value` per line; blank lines and lines
+  starting with `#` are ignored; values aren't quoted. Unknown `ULD_` keys,
+  in the file or the environment, are errors, so typos don't pass silently.
+
 ## Command line
 
 | Flag | Meaning |
@@ -194,3 +228,30 @@ touching the LEDs.
 - **CI:** `gofmt`, `go vet`, `staticcheck` and `go test` on every pull request.
 - **Releases:** tagging `vX.Y.Z` builds the binary and publishes it with a
   `SHA256SUMS` file on the GitHub release.
+
+## Build plan
+
+Each step is its own pull request, with tests, and leaves `main` working.
+
+1. **Skeleton:** Go module `github.com/clevi/ugreen-led-daemon`, the layout
+   above, CI (`gofmt`, `go vet`, `staticcheck`, `go test`), `--version`.
+2. **Settings:** `internal/config` with every setting, default and rule in
+   the README and [Validation](#validation), and `--config`.
+3. **Rules:** `internal/rules`: states by priority, levels, activity on top,
+   night brightness, colors and effects. Table tests for every row of the
+   README's state tables.
+4. **Inputs:** `internal/sources` parsers for `lsblk`, `zpool status -LP`,
+   `smartctl -j`, `/proc/diskstats` and `/sys/class/net`, tested on captured
+   output in `testdata/`. Partitions (`sda1`) map to their disk (`sda`).
+5. **LEDs and main loop:** `internal/leds` (CLI writer with download and
+   checksum, plus a fake), the two timers, write-only-on-change,
+   `--once`, `--dry-run`, logging with repeated-error summaries, the lock
+   file and `SIGTERM`.
+6. **Release:** a tag `vX.Y.Z` workflow that builds the static binary and
+   publishes it with `SHA256SUMS`.
+7. **Deploy on Cole's NAS:** in
+   [clevi/homelab-infra](https://github.com/clevi/homelab-infra), replace the
+   LED script from its PR #234 with the pinned release, the env file and the
+   `systemd-run` init script.
+
+Real hardware is only touched in step 7, by Cole.
