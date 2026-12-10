@@ -94,7 +94,9 @@ ULD_POWER_SCRUB_EFFECT=solid
 ```
 
 - **Colors:** `#rrggbb` (the `#` is optional) or one of `off`, `white`, `red`,
-  `green`, `blue`, `yellow`, `orange`, `purple`, `cyan`, `magenta`.
+  `green`, `blue`, `yellow`, `orange`, `purple`, `cyan`, `magenta`. Names are
+  full-strength colors: `orange` is `#ff8000` and `purple` is `#8000ff`.
+  `#000000` is the same as `off`.
 - **Effects:** `solid`, `blink` or `breath`.
 
 Activity has its own pair per LED group:
