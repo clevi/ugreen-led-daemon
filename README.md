@@ -1,2 +1,142 @@
 # ugreen-led-daemon
-Drives UGREEN DXP4800 GT NAS front-panel LEDs from disk and network activity, ZFS health and drive temperature. Userspace, no kernel module. Built for TrueNAS.
+
+Drives the front-panel LEDs of UGREEN NAS units from disk and network
+activity, ZFS health and drive temperature. It runs in userspace with no
+kernel module, so it keeps working across TrueNAS updates. Built for TrueNAS.
+
+> **Status:** design only. Nothing here runs yet. [DESIGN.md](./DESIGN.md)
+> explains how it will work.
+
+It is tested on the DXP4800 GT. Other UGREEN models with the same LED
+controller (up to 8 bays) should work, but are untested.
+
+## What the LEDs show
+
+Each LED shows one **state** at a time: the first one in priority order whose
+condition is true. Priorities are fixed. Every state has a **level**, used by
+[night mode](#night-mode), and a color and effect you can change.
+
+### Bays (`disk1` to `disk8`)
+
+| Priority | State | Condition | Level | Color | Effect |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `EMPTY` | No drive configured for this bay | none | `off` | `solid` |
+| 2 | `FAULT` | Configured drive missing, or its ZFS state isn't `ONLINE` | `error` | `red` | `blink` |
+| 3 | `HOT` | Temperature at or above `ULD_TEMP_HOT` | `warning` | `red` | `solid` |
+| 4 | `WARM` | Temperature at or above `ULD_TEMP_WARM` | `notice` | `yellow` | `solid` |
+| 5 | `UNUSED` | Drive present but in no ZFS pool | `notice` | `blue` | `solid` |
+| 6 | `OK` | Drive present and `ONLINE` | `ok` | `green` | `solid` |
+
+### Network (`netdev`)
+
+| Priority | State | Condition | Level | Color | Effect |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `DOWN` | None of the listed interfaces has a link | `error` | `red` | `blink` |
+| 2 | `UP` | At least one listed interface has a link | `ok` | `white` | `solid` |
+
+### Power (`power`)
+
+| Priority | State | Condition | Level | Color | Effect |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `FAULT` | Any pool is `DEGRADED` or worse | `error` | `red` | `blink` |
+| 2 | `RESILVER` | A resilver is running | `warning` | `yellow` | `breath` |
+| 3 | `SCRUB` | A scrub is running | `notice` | `white` | `breath` |
+| 4 | `OK` | Otherwise | `ok` | `white` | `solid` |
+
+### Activity
+
+Disk I/O and network traffic show on top of the current state, but only on
+bay `OK`, `WARM`, `HOT` and `UNUSED` and network `UP`. A fault, an empty bay or
+a down link never shows activity, so activity can't hide a problem.
+
+| Effect | Looks like |
+| --- | --- |
+| `blink` | A steady blink from the LED controller while there's activity |
+| `flicker` | On or off every `ULD_ACTIVITY_MS`, following the real I/O, like a PC drive light |
+| `off` | Activity isn't shown |
+
+### Levels
+
+Levels rank states across all LEDs, like log levels:
+`error` > `warning` > `notice` > `ok`. `EMPTY` has no level.
+
+## Configuration
+
+Settings come from environment variables. `--config FILE` also reads `KEY=value`
+lines from a file; environment variables override the file. Invalid values
+stop the daemon at startup with a message saying what's allowed.
+
+### Hardware
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ULD_BAYS` | required | Drive serial numbers in bay order, comma-separated, 1 to 8. An empty entry is an empty bay: `A1B2,C3D4,,E5F6`. |
+| `ULD_NET_IF` | required | Network interfaces, comma-separated: `enp4s0,enp9s0` |
+
+### Temperature
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ULD_TEMP_UNIT` | `C` | `C` or `F`. Every temperature setting uses this unit. |
+| `ULD_TEMP_WARM` | `45` (°C) or `113` (°F) | `WARM` at or above this |
+| `ULD_TEMP_HOT` | `50` (°C) or `122` (°F) | `HOT` at or above this. Must be above `ULD_TEMP_WARM`. |
+
+### Colors and effects
+
+Every state has a `_COLOR` and an `_EFFECT` variable, named
+`ULD_<LED>_<STATE>_COLOR` and `ULD_<LED>_<STATE>_EFFECT`, where `<LED>` is
+`DISK`, `NET` or `POWER`. Defaults are in the tables above. For example:
+
+```sh
+ULD_DISK_FAULT_COLOR=magenta
+ULD_DISK_WARM_COLOR=#ff8800
+ULD_POWER_SCRUB_EFFECT=solid
+```
+
+- **Colors:** `#rrggbb` (the `#` is optional) or one of `off`, `white`, `red`,
+  `green`, `blue`, `yellow`, `orange`, `purple`, `cyan`, `magenta`.
+- **Effects:** `solid`, `blink` or `breath`.
+
+Activity has its own pair per LED group:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ULD_DISK_ACTIVITY_COLOR` | `state` | Color while there's disk I/O. `state` keeps the bay's current color. |
+| `ULD_DISK_ACTIVITY_EFFECT` | `blink` | `blink`, `flicker` or `off` |
+| `ULD_NET_ACTIVITY_COLOR` | `state` | The same, for network traffic |
+| `ULD_NET_ACTIVITY_EFFECT` | `blink` | |
+
+### Brightness and timing
+
+All times are in milliseconds.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ULD_BRIGHTNESS` | `128` | 0 to 255, for every LED |
+| `ULD_ACTIVITY_MS` | `125` | How often disk and network counters are read |
+| `ULD_STATUS_MS` | `60000` | How often ZFS health and drive temperatures are checked |
+| `ULD_BLINK_MS` | `500,500` | On and off times for `blink`, including activity blinking |
+| `ULD_BREATH_MS` | `2000,2000` | Fade-in and fade-out times for `breath` |
+
+### Night mode
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ULD_NIGHT_START` | unset | Start of night, local time (`23:00`). Set both or neither. |
+| `ULD_NIGHT_END` | unset | End of night (`07:00`). Night can cross midnight. |
+| `ULD_NIGHT_BRIGHTNESS` | `16` | Brightness at night for states below the override level. `0` turns them off. |
+| `ULD_NIGHT_OVERRIDE_LEVEL` | `error` | States at this level or above keep `ULD_BRIGHTNESS` at night. `none` dims everything. |
+
+For example, `ULD_NIGHT_BRIGHTNESS=0` with the default override level keeps the
+panel dark at night unless a drive fails, a link goes down or a pool degrades.
+
+## Credits
+
+The LED controller protocol and the `ugreen_leds_cli` tool come from
+[miskcoo/ugreen_leds_controller](https://github.com/miskcoo/ugreen_leds_controller)
+(MIT). This daemon downloads a pinned release of that tool; it doesn't include
+its code.
+
+## License
+
+[MIT](./LICENSE)
