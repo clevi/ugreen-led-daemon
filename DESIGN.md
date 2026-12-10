@@ -49,20 +49,26 @@ settings, with no I/O, so the rules in the README can be tested exhaustively.
 
 | Input | Source | Used for |
 | --- | --- | --- |
-| Drive per bay | Serial numbers in `ULD_BAYS`, matched to devices (`sda`, …) by `lsblk` | Every bay state; a serial with no device is `FAULT` |
+| Drive per bay | Serial numbers in `ULD_BAYS`, matched to devices (`sda`, …) by `lsblk --json --list --output NAME,PKNAME,TYPE,SERIAL` | Every bay state; a serial with no device is `FAULT` |
 | ZFS device state | `zpool status -LP`: the state of the drive's partition in any pool | `FAULT`, `UNUSED`, `OK` |
 | Pool state, scrub, resilver | `zpool status -LP`: each pool's state and scan line | Power `FAULT`, `RESILVER`, `SCRUB` |
-| Temperature | `smartctl -n standby -j -A /dev/<disk>`: `temperature.current` | `HOT`, `WARM` |
+| Temperature | `smartctl --nocheck=standby --json --attributes /dev/<disk>`: `temperature.current` | `HOT`, `WARM` |
 | Link | `/sys/class/net/<if>/operstate` | Network `DOWN`, `UP` |
 | Disk activity | `/proc/diskstats`: reads and writes completed | Bay activity |
 | Network activity | `/sys/class/net/<if>/statistics/{rx,tx}_packets` | Network activity |
 
 Details:
 
-- **Drives that are asleep aren't woken.** `-n standby` makes `smartctl` skip
-  a drive in standby; the bay keeps its last temperature. A drive whose
-  temperature can't be read at all is neither `WARM` nor `HOT`, and the
-  failure is logged.
+- **Drives that are asleep aren't woken.** `--nocheck=standby` makes
+  `smartctl` skip a drive in standby or sleep; the bay keeps its last
+  temperature. A drive whose temperature can't be read at all is neither
+  `WARM` nor `HOT`, and the failure is logged.
+- **`smartctl`'s exit status is a bit mask** that is often non-zero for a
+  healthy drive (it also flags old errors in the drive's log), so it only
+  matters when the output has no temperature.
+- **`lsblk` maps partitions to disks:** each device's `PKNAME` is followed
+  up to a `disk`, so `sda1` in `zpool status` belongs to `sda`. Only whole
+  disks are matched by serial.
 - **Device names can change** between boots, so bays are matched by serial
   on every status check, never cached across checks.
 - **Temperatures are compared in the unit of `ULD_TEMP_UNIT`.** `smartctl`

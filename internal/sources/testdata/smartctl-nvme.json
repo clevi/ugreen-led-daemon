@@ -1,0 +1,11 @@
+{
+  "json_format_version": [1, 0],
+  "smartctl": {
+    "version": [7, 4],
+    "argv": ["smartctl", "--nocheck=standby", "--json", "--attributes", "/dev/nvme0n1"],
+    "exit_status": 0
+  },
+  "device": {"name": "/dev/nvme0n1", "info_name": "/dev/nvme0n1", "type": "nvme", "protocol": "NVMe"},
+  "nvme_smart_health_information_log": {"critical_warning": 0, "temperature": 41, "available_spare": 100},
+  "temperature": {"current": 41}
+}
