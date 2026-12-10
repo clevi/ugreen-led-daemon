@@ -63,8 +63,9 @@ Levels rank states across all LEDs, like log levels:
 ## Configuration
 
 Settings come from environment variables. `--config FILE` also reads `KEY=value`
-lines from a file; environment variables override the file. Invalid values
-stop the daemon at startup with a message saying what's allowed.
+lines from a file; environment variables override the file. An empty value is
+the same as leaving the setting unset. Invalid values and unknown `ULD_`
+settings stop the daemon at startup with a message saying what's allowed.
 
 ### Hardware
 
@@ -72,6 +73,7 @@ stop the daemon at startup with a message saying what's allowed.
 | --- | --- | --- |
 | `ULD_BAYS` | required | Drive serial numbers in bay order, comma-separated, 1 to 8. An empty entry is an empty bay: `A1B2,C3D4,,E5F6`. |
 | `ULD_NET_IF` | required | Network interfaces, comma-separated: `enp4s0,enp9s0` |
+| `ULD_CLI` | unset | Path to `ugreen_leds_cli`. Unset downloads the pinned release next to the daemon. |
 
 ### Temperature
 
@@ -110,7 +112,7 @@ Activity has its own pair per LED group:
 
 ### Brightness and timing
 
-All times are in milliseconds.
+All times are whole milliseconds, from 1 to 86400000 (one day).
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -124,7 +126,7 @@ All times are in milliseconds.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `ULD_NIGHT_START` | unset | Start of night, local time (`23:00`). Set both or neither. |
+| `ULD_NIGHT_START` | unset | Start of night, local 24-hour time (`23:00`). Set both or neither. |
 | `ULD_NIGHT_END` | unset | End of night (`07:00`). Night can cross midnight. |
 | `ULD_NIGHT_BRIGHTNESS` | `16` | Brightness at night for states below the override level. `0` turns them off. |
 | `ULD_NIGHT_OVERRIDE_LEVEL` | `error` | States at this level or above keep `ULD_BRIGHTNESS` at night. `none` dims everything. |
