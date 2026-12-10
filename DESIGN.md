@@ -141,10 +141,12 @@ running it.
 | --- | --- |
 | `--config FILE` | Read `KEY=value` settings from a file; environment variables win |
 | `--once` | Run one status check, set the LEDs, and exit (no activity) |
-| `--dry-run` | Print each LED's computed look instead of writing it |
+| `--dry-run` | Never write to the LEDs. Runs as usual, but prints a line whenever an LED's look would change. With `--once`, prints every LED's look once and exits. |
 | `--version` | Print the version and exit |
 
 `--once --dry-run` is the quickest way to check settings on a new machine.
+`--dry-run` on its own lets you watch states and activity change live without
+touching the LEDs.
 
 ## Code and releases
 
