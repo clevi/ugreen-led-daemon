@@ -18,9 +18,10 @@ import (
 
 // Pinned upstream ugreen_leds_cli release (see DESIGN.md).
 const (
+	CLIRepoURL = "https://github.com/miskcoo/ugreen_leds_controller"
 	CLIRelease = "v0.4-beta"
 	CLIAsset   = "ugreen_leds_cli"
-	CLIURL     = "https://github.com/miskcoo/ugreen_leds_controller/releases/download/" + CLIRelease + "/" + CLIAsset
+	CLIURL     = CLIRepoURL + "/releases/download/" + CLIRelease + "/" + CLIAsset
 	CLISHA256  = "415ef659b0cf5569184abe7f946dbda90ef7c03db4043fbe84e382127b928723"
 )
 
@@ -30,9 +31,9 @@ const (
 )
 
 // EnsureCLI returns the path to ugreen_leds_cli. If configured is non-empty,
-// it checks that the file exists and returns it as-is. Otherwise it ensures
-// the pinned release is downloaded next to the daemon in dir and matches
-// CLISHA256.
+// it resolves the path via exec.LookPath and verifies it refers to a regular
+// executable file. Otherwise it ensures the pinned release is downloaded next
+// to the daemon in dir and matches CLISHA256.
 func EnsureCLI(ctx context.Context, configured, dir string) (string, error) {
 	client := &http.Client{Timeout: downloadTimeout}
 	return ensureCLI(ctx, configured, dir, CLIURL, CLISHA256, client)
@@ -40,25 +41,37 @@ func EnsureCLI(ctx context.Context, configured, dir string) (string, error) {
 
 func ensureCLI(ctx context.Context, configured, dir, url, wantSHA string, client *http.Client) (string, error) {
 	if configured != "" {
-		info, err := os.Stat(configured)
+		resolved, err := exec.LookPath(configured)
 		if err != nil {
 			return "", fmt.Errorf("checking ULD_CLI %s: %w", configured, err)
 		}
-		if info.IsDir() {
-			return "", fmt.Errorf("ULD_CLI %s is a directory", configured)
+		info, err := os.Stat(resolved)
+		if err != nil {
+			return "", fmt.Errorf("checking ULD_CLI %s: %w", resolved, err)
 		}
-		return configured, nil
+		if !info.Mode().IsRegular() {
+			return "", fmt.Errorf("ULD_CLI %s is not a regular file", resolved)
+		}
+		return resolved, nil
+	}
+
+	if dir == "" {
+		return "", errors.New("daemon directory is empty")
 	}
 
 	target := filepath.Join(dir, CLIAsset)
-	if ok, err := matchesSHA256(target, wantSHA); err == nil && ok {
+	ok, err := matchesSHA256(target, wantSHA)
+	if err == nil && ok {
 		if err := ensureExecutable(target); err != nil {
 			return "", err
 		}
 		return target, nil
 	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", fmt.Errorf("checking %s: %w", target, err)
+	}
 
-	if err := downloadCLI(ctx, url, wantSHA, dir, target, client); err != nil {
+	if err := downloadCLI(ctx, url, wantSHA, dir, target, maxCLISize, client); err != nil {
 		return "", err
 	}
 	return target, nil
@@ -89,7 +102,7 @@ func ensureExecutable(path string) error {
 	return os.Chmod(path, 0o755)
 }
 
-func downloadCLI(ctx context.Context, url, wantSHA, dir, target string, client *http.Client) error {
+func downloadCLI(ctx context.Context, url, wantSHA, dir, target string, maxSize int64, client *http.Client) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return fmt.Errorf("requesting %s: %w", url, err)
@@ -102,6 +115,12 @@ func downloadCLI(ctx context.Context, url, wantSHA, dir, target string, client *
 
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("downloading %s: HTTP %s", url, resp.Status)
+	}
+
+	if stale, err := filepath.Glob(filepath.Join(dir, "."+CLIAsset+".*")); err == nil {
+		for _, p := range stale {
+			_ = os.Remove(p)
+		}
 	}
 
 	tmp, err := os.CreateTemp(dir, "."+CLIAsset+".*")
@@ -117,18 +136,14 @@ func downloadCLI(ctx context.Context, url, wantSHA, dir, target string, client *
 	}()
 
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(resp.Body, maxCLISize+1))
+	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(resp.Body, maxSize+1))
 	if err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("downloading %s: %w", url, err)
 	}
-	if n > maxCLISize {
+	if n > maxSize {
 		_ = tmp.Close()
-		return fmt.Errorf("downloading %s: exceeds %d bytes", url, maxCLISize)
-	}
-	if err := tmp.Chmod(0o755); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("chmod %s: %w", tmpPath, err)
+		return fmt.Errorf("downloading %s: exceeds %d bytes", url, maxSize)
 	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("closing %s: %w", tmpPath, err)
@@ -137,6 +152,9 @@ func downloadCLI(ctx context.Context, url, wantSHA, dir, target string, client *
 	gotSHA := hex.EncodeToString(h.Sum(nil))
 	if gotSHA != wantSHA {
 		return fmt.Errorf("checksum mismatch for %s: got %s, want %s", url, gotSHA, wantSHA)
+	}
+	if err := os.Chmod(tmpPath, 0o755); err != nil {
+		return fmt.Errorf("chmod %s: %w", tmpPath, err)
 	}
 	if err := os.Rename(tmpPath, target); err != nil {
 		return fmt.Errorf("installing %s: %w", target, err)
@@ -151,9 +169,11 @@ func EnsureI2C(ctx context.Context) error {
 }
 
 func ensureI2C(ctx context.Context, sys fs.FS, load func(context.Context) error) error {
-	if _, err := fs.Stat(sys, "class/i2c-dev"); err == nil {
+	_, err := fs.Stat(sys, "class/i2c-dev")
+	if err == nil {
 		return nil
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("checking /sys/class/i2c-dev: %w", err)
 	}
 	if err := load(ctx); err != nil {
