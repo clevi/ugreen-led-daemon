@@ -17,15 +17,33 @@ func TestParseEffect(t *testing.T) {
 }
 
 func TestParseActivityEffect(t *testing.T) {
-	for _, want := range []ActivityEffect{ActivityBlink, ActivityFlicker, ActivityOff} {
-		got, err := ParseActivityEffect(want.String())
-		if err != nil || got != want {
-			t.Errorf("ParseActivityEffect(%q) = %v, %v, want %v, nil", want.String(), got, err, want)
+	var zero Activity
+	if zero.Effect != ActivityOff {
+		t.Errorf("zero Activity.Effect = %v, want ActivityOff", zero.Effect)
+	}
+	tests := []struct {
+		in   string
+		want ActivityEffect
+	}{
+		{"blink", ActivityBlink},
+		{"flicker", ActivityFlicker},
+		{"off", ActivityOff},
+	}
+	for _, tc := range tests {
+		got, err := ParseActivityEffect(tc.in)
+		if err != nil || got != tc.want {
+			t.Errorf("ParseActivityEffect(%q) = %v, %v, want %v, nil", tc.in, got, err, tc.want)
+			continue
+		}
+		if got.String() != tc.in {
+			t.Errorf("%v.String() = %q, want %q", got, got.String(), tc.in)
 		}
 	}
-	for _, in := range []string{"", "solid", "breath", "Blink"} {
+	for _, in := range []string{"", "solid", "breath", "Blink", "Flicker", "OFF"} {
 		if got, err := ParseActivityEffect(in); err == nil {
 			t.Errorf("ParseActivityEffect(%q) = %v, want error", in, got)
+		} else if got != ActivityOff {
+			t.Errorf("ParseActivityEffect(%q) = %v on error, want ActivityOff", in, got)
 		}
 	}
 }

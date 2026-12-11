@@ -42,21 +42,22 @@ func (e Effect) String() string {
 // ActivityEffect is how I/O shows on top of a state.
 type ActivityEffect int
 
-// Activity effects.
+// Activity effects. The zero value is ActivityOff so a zero Activity{} is
+// inert.
 const (
+	// ActivityOff doesn't show I/O.
+	ActivityOff ActivityEffect = iota
 	// ActivityBlink sets the LED to hardware blink while there is I/O.
-	ActivityBlink ActivityEffect = iota
+	ActivityBlink
 	// ActivityFlicker alternates dark and lit on consecutive busy ticks,
 	// starting dark, and shows the state when idle.
 	ActivityFlicker
-	// ActivityOff doesn't show I/O.
-	ActivityOff
 )
 
 var activityEffectNames = map[ActivityEffect]string{
+	ActivityOff:     "off",
 	ActivityBlink:   "blink",
 	ActivityFlicker: "flicker",
-	ActivityOff:     "off",
 }
 
 // ParseActivityEffect parses "blink", "flicker" or "off".
