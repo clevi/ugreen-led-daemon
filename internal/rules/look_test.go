@@ -4,6 +4,7 @@ import "testing"
 
 var (
 	red    = Color{255, 0, 0}
+	orange = Color{255, 128, 0}
 	green  = Color{0, 255, 0}
 	blue   = Color{0, 0, 255}
 	yellow = Color{255, 255, 0}
@@ -27,7 +28,7 @@ func TestLookDefaults(t *testing.T) {
 	want := map[State]Look{
 		DiskEmpty:     {},
 		DiskFault:     {red, Blink, 128},
-		DiskHot:       {red, Solid, 128},
+		DiskHot:       {orange, Solid, 128},
 		DiskWarm:      {yellow, Solid, 128},
 		DiskUnused:    {blue, Solid, 128},
 		DiskOK:        {green, Solid, 128},
@@ -72,7 +73,7 @@ func TestLookActivity(t *testing.T) {
 	}{
 		{"blink keeps the state's color", Activity{KeepColor: true, Effect: ActivityBlink}, DiskOK, busy, Look{green, Blink, 128}},
 		{"blink with its own color", Activity{Color: cyan, Effect: ActivityBlink}, DiskWarm, busy, Look{cyan, Blink, 128}},
-		{"blink on HOT", Activity{KeepColor: true, Effect: ActivityBlink}, DiskHot, Moment{BusyTicks: 7}, Look{red, Blink, 128}},
+		{"blink on HOT", Activity{KeepColor: true, Effect: ActivityBlink}, DiskHot, Moment{BusyTicks: 7}, Look{orange, Blink, 128}},
 		{"idle shows the state", Activity{Color: cyan, Effect: ActivityBlink}, DiskOK, Moment{}, Look{green, Solid, 128}},
 		{"off doesn't show I/O", Activity{Color: cyan, Effect: ActivityOff}, DiskOK, busy, Look{green, Solid, 128}},
 		{"flicker: first busy tick is dark", Activity{KeepColor: true, Effect: ActivityFlicker}, DiskOK, busy, Look{}},
@@ -171,11 +172,11 @@ func TestLookNight(t *testing.T) {
 	}{
 		{"day is full brightness", LevelError, 16, DiskOK, Moment{}, Look{green, Solid, 128}},
 		{"ok is dimmed", LevelError, 16, DiskOK, night, Look{green, Solid, 16}},
-		{"warning is dimmed below error", LevelError, 16, DiskHot, night, Look{red, Solid, 16}},
+		{"warning is dimmed below error", LevelError, 16, DiskHot, night, Look{orange, Solid, 16}},
 		{"error keeps brightness", LevelError, 16, DiskFault, night, Look{red, Blink, 128}},
 		{"net DOWN keeps brightness", LevelError, 16, NetDown, night, Look{red, Blink, 128}},
 		{"power FAULT keeps brightness", LevelError, 16, PowerFault, night, Look{red, Blink, 128}},
-		{"warning override keeps warning", LevelWarning, 16, DiskHot, night, Look{red, Solid, 128}},
+		{"warning override keeps warning", LevelWarning, 16, DiskHot, night, Look{orange, Solid, 128}},
 		{"warning override dims notice", LevelWarning, 16, PowerScrub, night, Look{Color{255, 255, 255}, Breath, 16}},
 		{"notice override keeps notice", LevelNotice, 16, DiskWarm, night, Look{yellow, Solid, 128}},
 		{"notice override dims ok", LevelNotice, 16, DiskOK, night, Look{green, Solid, 16}},
@@ -249,5 +250,35 @@ func TestLookString(t *testing.T) {
 	}
 	if got, want := (Look{green, Blink, 128}).String(), "#00ff00 blink 128"; got != want {
 		t.Errorf("Look.String() = %q, want %q", got, want)
+	}
+}
+
+func TestDefaultsNeverCollideWithFault(t *testing.T) {
+	p := defaults()
+	faultByGroup := map[Group]State{
+		GroupDisk:  DiskFault,
+		GroupNet:   NetDown,
+		GroupPower: PowerFault,
+	}
+	moments := []Moment{
+		{},
+		{BusyTicks: 1},
+		{BusyTicks: 2},
+		{Night: true},
+		{Night: true, BusyTicks: 1},
+		{Night: true, BusyTicks: 2},
+	}
+	for _, s := range States() {
+		fault := faultByGroup[s.Group()]
+		if s == fault {
+			continue
+		}
+		for _, m := range moments {
+			got := p.Look(s, m)
+			faultLook := p.Look(fault, Moment{Night: m.Night})
+			if got == faultLook {
+				t.Errorf("Look(%v, %+v) = %v collides with %v (%v)", s, m, got, fault, faultLook)
+			}
+		}
 	}
 }
