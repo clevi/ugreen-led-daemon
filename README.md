@@ -22,7 +22,7 @@ condition is true. Priorities are fixed. Every state has a **level**, used by
 | --- | --- | --- | --- | --- | --- |
 | 1 | `EMPTY` | No drive configured for this bay | none | `off` | `solid` |
 | 2 | `FAULT` | Configured drive missing, or its ZFS state isn't `ONLINE` | `error` | `red` | `blink` |
-| 3 | `HOT` | Temperature at or above `ULD_TEMP_HOT` | `warning` | `red` | `solid` |
+| 3 | `HOT` | Temperature at or above `ULD_TEMP_HOT` | `warning` | `orange` | `solid` |
 | 4 | `WARM` | Temperature at or above `ULD_TEMP_WARM` | `notice` | `yellow` | `solid` |
 | 5 | `UNUSED` | Drive present but in no ZFS pool | `notice` | `blue` | `solid` |
 | 6 | `OK` | Drive present and `ONLINE` | `ok` | `green` | `solid` |
@@ -94,7 +94,9 @@ ULD_POWER_SCRUB_EFFECT=solid
 ```
 
 - **Colors:** `#rrggbb` (the `#` is optional) or one of `off`, `white`, `red`,
-  `green`, `blue`, `yellow`, `orange`, `purple`, `cyan`, `magenta`.
+  `green`, `blue`, `yellow`, `orange`, `purple`, `cyan`, `magenta`. Names are
+  full-strength colors: `orange` is `#ff8000` and `purple` is `#8000ff`.
+  `#000000` is the same as `off`.
 - **Effects:** `solid`, `blink` or `breath`.
 
 Activity has its own pair per LED group:

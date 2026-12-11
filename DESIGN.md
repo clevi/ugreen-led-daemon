@@ -236,23 +236,27 @@ Each step is its own pull request, with tests, and leaves `main` working.
 
 1. **Skeleton:** Go module `github.com/clevi/ugreen-led-daemon`, the layout
    above, CI (as above), `--version`.
-2. **Settings:** `internal/config` with every setting, default and rule in
+2. **Vocabulary:** `internal/rules` types that settings are parsed into:
+   colors, effects, levels, temperature units, and the state table (priority,
+   level, default color and effect). A test checks the table against the
+   README's.
+3. **Settings:** `internal/config` with every setting, default and rule in
    the README and [Validation](#validation), and `--config`.
-3. **Rules:** `internal/rules`: states by priority, levels, activity on top,
-   night brightness, colors and effects. Table tests for every row of the
-   README's state tables.
-4. **Inputs:** `internal/sources` parsers for `lsblk`, `zpool status -LP`,
+4. **Rules:** `internal/rules`: states by priority from inputs, activity on
+   top, night brightness. Table tests for every row of the README's state
+   tables.
+5. **Inputs:** `internal/sources` parsers for `lsblk`, `zpool status -LP`,
    `smartctl -j`, `/proc/diskstats` and `/sys/class/net`, tested on captured
    output in `testdata/`. Partitions (`sda1`) map to their disk (`sda`).
-5. **LEDs and main loop:** `internal/leds` (CLI writer with download and
+6. **LEDs and main loop:** `internal/leds` (CLI writer with download and
    checksum, plus a fake), the two timers, write-only-on-change,
    `--once`, `--dry-run`, logging with repeated-error summaries, the lock
    file and `SIGTERM`.
-6. **Release:** a tag `vX.Y.Z` workflow that builds the static binary and
+7. **Release:** a tag `vX.Y.Z` workflow that builds the static binary and
    publishes it with `SHA256SUMS`.
-7. **Deploy on Cole's NAS:** in
+8. **Deploy on Cole's NAS:** in
    [clevi/homelab-infra](https://github.com/clevi/homelab-infra), replace the
    LED script from its PR #234 with the pinned release, the env file and the
    `systemd-run` init script.
 
-Real hardware is only touched in step 7, by Cole.
+Real hardware is only touched in step 8, by Cole.
