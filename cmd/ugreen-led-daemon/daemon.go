@@ -50,6 +50,10 @@ func (s statusSnapshot) firstErr() error {
 	return nil
 }
 
+// blinkHold keeps hardware-blink activity active across brief gaps between
+// bursty ZFS or network I/O ticks so the LED blinks at a steady rhythm.
+const blinkHold = time.Second
+
 type daemon struct {
 	cfg    config.Settings
 	writer leds.Writer
@@ -71,7 +75,9 @@ type daemon struct {
 	hasPrevDisk   bool
 	prevNetPkts   map[string]uint64
 	diskBusyTicks []int
+	diskLastIO    []time.Time
 	netBusyTicks  int
+	netLastIO     time.Time
 
 	hasState   map[leds.LED]bool
 	lastState  map[leds.LED]rules.State
@@ -99,6 +105,7 @@ func newDaemon(cfg config.Settings, writer leds.Writer, deps runtimeDeps, log *l
 		linkUp:        make(map[string]bool),
 		prevNetPkts:   make(map[string]uint64),
 		diskBusyTicks: make([]int, len(cfg.Bays)),
+		diskLastIO:    make([]time.Time, len(cfg.Bays)),
 		hasState:      make(map[leds.LED]bool),
 		lastState:     make(map[leds.LED]rules.State),
 		hasLook:       make(map[leds.LED]bool),
@@ -274,6 +281,7 @@ func (d *daemon) primeActivity() {
 }
 
 func (d *daemon) checkActivity() {
+	now := d.now()
 	if cur, err := sources.ReadDiskstats(d.procFS); err != nil {
 		d.log.Error("diskstats", err)
 		for i := range d.diskBusyTicks {
@@ -289,6 +297,7 @@ func (d *daemon) checkActivity() {
 			disk, present := d.drives.BySerial[serial]
 			if present && d.hasPrevDisk && sources.Busy(d.prevDisk, cur, disk) {
 				d.diskBusyTicks[i]++
+				d.diskLastIO[i] = now
 			} else {
 				d.diskBusyTicks[i] = 0
 			}
@@ -314,9 +323,20 @@ func (d *daemon) checkActivity() {
 	}
 	if anyNetBusy {
 		d.netBusyTicks++
+		d.netLastIO = now
 	} else {
 		d.netBusyTicks = 0
 	}
+}
+
+func effectiveBusyTicks(effect rules.ActivityEffect, ticks int, lastIO, now time.Time) int {
+	if ticks > 0 {
+		return ticks
+	}
+	if effect == rules.ActivityBlink && !lastIO.IsZero() && now.Sub(lastIO) < blinkHold {
+		return 1
+	}
+	return 0
 }
 
 type ledUpdate struct {
@@ -326,7 +346,8 @@ type ledUpdate struct {
 }
 
 func (d *daemon) apply(ctx context.Context, forceAll bool) error {
-	night := d.cfg.Night.Contains(d.now())
+	now := d.now()
+	night := d.cfg.Night.Contains(now)
 	params := d.cfg.LookParams()
 	thresh := d.cfg.Thresholds()
 
@@ -346,7 +367,11 @@ func (d *daemon) apply(ctx context.Context, forceAll bool) error {
 	updates := make([]ledUpdate, 0, 2+len(d.cfg.Bays))
 	updates = append(updates,
 		ledUpdate{led: leds.Power, state: rules.PowerState(pools)},
-		ledUpdate{led: leds.Netdev, state: rules.NetState(anyLinkUp), busyTicks: d.netBusyTicks},
+		ledUpdate{
+			led:       leds.Netdev,
+			state:     rules.NetState(anyLinkUp),
+			busyTicks: effectiveBusyTicks(d.cfg.NetActivity.Effect, d.netBusyTicks, d.netLastIO, now),
+		},
 	)
 
 	for i, serial := range d.cfg.Bays {
@@ -372,7 +397,7 @@ func (d *daemon) apply(ctx context.Context, forceAll bool) error {
 		updates = append(updates, ledUpdate{
 			led:       leds.Disk(i + 1),
 			state:     rules.BayState(bay, thresh),
-			busyTicks: d.diskBusyTicks[i],
+			busyTicks: effectiveBusyTicks(d.cfg.DiskActivity.Effect, d.diskBusyTicks[i], d.diskLastIO[i], now),
 		})
 	}
 

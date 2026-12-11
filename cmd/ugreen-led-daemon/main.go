@@ -79,26 +79,14 @@ func realCLIWriter(ctx context.Context, cfg config.Settings) (leds.Writer, error
 	if err := leds.EnsureI2C(ctx); err != nil {
 		return nil, err
 	}
-	dir, err := executableDir()
-	if err != nil {
-		return nil, err
+	if cfg.CLI != "" {
+		cliPath, err := leds.EnsureCLI(ctx, cfg.CLI, "")
+		if err != nil {
+			return nil, err
+		}
+		return leds.NewCLI(cliPath, cfg.Blink, cfg.Breath), nil
 	}
-	cliPath, err := leds.EnsureCLI(ctx, cfg.CLI, dir)
-	if err != nil {
-		return nil, err
-	}
-	return leds.NewCLI(cliPath, cfg.Blink, cfg.Breath), nil
-}
-
-func executableDir() (string, error) {
-	exe, err := os.Executable()
-	if err != nil {
-		return "", fmt.Errorf("locating daemon binary: %w", err)
-	}
-	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
-		exe = resolved
-	}
-	return filepath.Dir(exe), nil
+	return leds.OpenI2C(cfg.Blink, cfg.Breath)
 }
 
 // run runs the daemon with the given arguments and environment, and returns
@@ -151,6 +139,7 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer, 
 	}
 
 	var writer leds.Writer
+	backend := "dry-run"
 	if *dryRun {
 		writer = &leds.Printer{Out: stdout}
 	} else {
@@ -159,11 +148,22 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer, 
 			fmt.Fprintf(stderr, "ugreen-led-daemon: %v\n", err)
 			return 1
 		}
+		if closer, ok := writer.(io.Closer); ok {
+			defer func() { _ = closer.Close() }()
+		}
+		switch w := writer.(type) {
+		case *leds.I2C:
+			backend = "i2c:" + w.Device
+		case *leds.CLI:
+			backend = "cli:" + w.Path
+		default:
+			backend = "custom"
+		}
 	}
 
 	log := newLogger(stderr, deps.now)
-	log.Info("%s starting (bays=%d, net=%s, dry-run=%v, once=%v)",
-		ver, len(cfg.Bays), strings.Join(cfg.NetIfs, ","), *dryRun, *once)
+	log.Info("%s starting (bays=%d, net=%s, backend=%s, dry-run=%v, once=%v)",
+		ver, len(cfg.Bays), strings.Join(cfg.NetIfs, ","), backend, *dryRun, *once)
 
 	d := newDaemon(cfg, writer, deps, log)
 	if *once {

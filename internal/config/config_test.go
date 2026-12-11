@@ -338,6 +338,17 @@ func TestLoad(t *testing.T) {
 	}
 }
 
+func TestPeriodMax16Bit(t *testing.T) {
+	if _, err := Parse(env("ULD_BLINK_MS=32767,32768", "ULD_BREATH_MS=65534,1"), "", nil); err != nil {
+		t.Errorf("max 16-bit period failed: %v", err)
+	}
+	for _, kv := range []string{"ULD_BLINK_MS=40000,40000", "ULD_BREATH_MS=32768,32768"} {
+		if _, err := Parse(env(kv), "", nil); err == nil || !strings.Contains(err.Error(), "65535") {
+			t.Errorf("Parse(%s) error = %v, want 65535 limit error", kv, err)
+		}
+	}
+}
+
 // TestNamesMatchREADME checks that every setting the README names exists,
 // and that every setting outside the per-state pattern is in the README.
 func TestNamesMatchREADME(t *testing.T) {

@@ -149,11 +149,23 @@ func TestDaemonWriteOnlyOnChangeAndActivity(t *testing.T) {
 		t.Errorf("continued blink writes = %d, want 7", fake.Writes())
 	}
 
-	// Stopping I/O writes both back to solid.
+	// Brief idle tick within blinkHold stays blinking (zero writes).
+	now = now.Add(250 * time.Millisecond)
+	d.checkActivity()
+	_ = d.apply(ctx, false)
+	if fake.Writes() != 7 {
+		t.Errorf("idle within blinkHold writes = %d, want 7", fake.Writes())
+	}
+	if got, _ := fake.Look(leds.Disk(1)); got.Effect != rules.Blink {
+		t.Errorf("disk1 effect within blinkHold = %v, want blink", got.Effect)
+	}
+
+	// Once blinkHold elapses without new I/O, both return to solid.
+	now = now.Add(blinkHold)
 	d.checkActivity()
 	_ = d.apply(ctx, false)
 	if fake.Writes() != 9 {
-		t.Errorf("after I/O stop writes = %d, want 9", fake.Writes())
+		t.Errorf("after blinkHold writes = %d, want 9", fake.Writes())
 	}
 	if got, _ := fake.Look(leds.Disk(1)); got.Effect != rules.Solid {
 		t.Errorf("disk1 effect after I/O = %v, want solid", got.Effect)

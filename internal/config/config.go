@@ -28,6 +28,9 @@ const (
 	MaxBays = 8
 	// maxMillis is the longest timing allowed: one day.
 	maxMillis = 24 * 60 * 60 * 1000
+	// maxPeriodMillis is the longest total blink or breath cycle (on + off)
+	// the controller's 16-bit timer can represent.
+	maxPeriodMillis = 65535
 )
 
 // Settings is every setting, parsed and checked.
@@ -36,8 +39,8 @@ type Settings struct {
 	Bays []string
 	// NetIfs are the network interfaces the netdev LED watches.
 	NetIfs []string
-	// CLI is the path to ugreen_leds_cli. "" means the pinned release,
-	// downloaded next to the daemon.
+	// CLI is an optional absolute path to ugreen_leds_cli. "" writes
+	// directly over I2C.
 	CLI string
 
 	// TempUnit is the unit of TempWarm and TempHot.
@@ -449,6 +452,9 @@ func parsePeriod(v string) (Period, error) {
 	offD, err := parseMillis(strings.TrimSpace(off))
 	if err != nil {
 		return Period{}, err
+	}
+	if onD.Milliseconds()+offD.Milliseconds() > maxPeriodMillis {
+		return Period{}, fmt.Errorf("on + off must be at most %d ms", maxPeriodMillis)
 	}
 	return Period{onD, offD}, nil
 }
