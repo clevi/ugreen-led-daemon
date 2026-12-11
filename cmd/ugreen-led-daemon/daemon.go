@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"sync"
 	"time"
@@ -34,6 +35,21 @@ type statusSnapshot struct {
 	links     []linkResult
 }
 
+func (s statusSnapshot) firstErr() error {
+	if s.drivesErr != nil {
+		return s.drivesErr
+	}
+	if s.zpoolErr != nil {
+		return s.zpoolErr
+	}
+	for _, lr := range s.links {
+		if lr.err != nil {
+			return lr.err
+		}
+	}
+	return nil
+}
+
 type daemon struct {
 	cfg    config.Settings
 	writer leds.Writer
@@ -46,6 +62,7 @@ type daemon struct {
 	// State owned exclusively by the main loop goroutine.
 	drives      sources.Drives
 	zpool       sources.Zpool
+	hasZpool    bool
 	tempKnown   map[string]bool
 	tempCelsius map[string]float64
 	linkUp      map[string]bool
@@ -88,28 +105,32 @@ func newDaemon(cfg config.Settings, writer leds.Writer, deps runtimeDeps, log *l
 }
 
 // runOnce performs one status check, writes every LED once, and returns any
-// write error.
+// check or write error.
 func (d *daemon) runOnce(ctx context.Context) error {
-	d.mergeStatus(d.collectStatus(ctx))
-	err := d.apply(ctx, true)
+	snap := d.collectStatus(ctx)
+	d.mergeStatus(snap)
+	writeErr := d.apply(ctx, true)
 	d.log.Flush()
-	return err
+	return errors.Join(snap.firstErr(), writeErr)
 }
 
 // runLoop runs the initial status check and full LED write, then drives the
 // activity and status timers until ctx is canceled.
-func (d *daemon) runLoop(ctx context.Context) error {
-	d.mergeStatus(d.collectStatus(ctx))
+func (d *daemon) runLoop(ctx context.Context) {
+	defer d.log.Flush()
+
+	snap := d.collectStatus(ctx)
 	if ctx.Err() != nil {
-		d.log.Flush()
-		return nil
+		return
 	}
+	d.mergeStatus(snap)
 	_ = d.apply(ctx, true)
 	d.primeActivity()
 
 	statusCh := make(chan statusSnapshot)
 	var wg sync.WaitGroup
 	wg.Add(1)
+	defer wg.Wait()
 	go func() {
 		defer wg.Done()
 		ticker := time.NewTicker(d.cfg.StatusInterval)
@@ -119,7 +140,13 @@ func (d *daemon) runLoop(ctx context.Context) error {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				if ctx.Err() != nil {
+					return
+				}
 				snap := d.collectStatus(ctx)
+				if ctx.Err() != nil {
+					return
+				}
 				select {
 				case statusCh <- snap:
 				case <-ctx.Done():
@@ -135,13 +162,17 @@ func (d *daemon) runLoop(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
-			wg.Wait()
-			d.log.Flush()
-			return nil
+			return
 		case snap := <-statusCh:
+			if ctx.Err() != nil {
+				return
+			}
 			d.mergeStatus(snap)
 			_ = d.apply(ctx, false)
 		case <-actTicker.C:
+			if ctx.Err() != nil {
+				return
+			}
 			d.checkActivity()
 			_ = d.apply(ctx, false)
 		}
@@ -198,6 +229,7 @@ func (d *daemon) mergeStatus(snap statusSnapshot) {
 	} else {
 		d.log.Clear("zpool")
 		d.zpool = snap.zpool
+		d.hasZpool = true
 	}
 
 	for _, tr := range snap.temps {
@@ -302,9 +334,14 @@ func (d *daemon) apply(ctx context.Context, forceAll bool) error {
 		}
 	}
 
+	pools := rules.Pools{Unhealthy: true}
+	if d.hasZpool {
+		pools = d.zpool.PoolsSummary()
+	}
+
 	updates := make([]ledUpdate, 0, 2+len(d.cfg.Bays))
 	updates = append(updates,
-		ledUpdate{led: leds.Power, state: rules.PowerState(d.zpool.PoolsSummary())},
+		ledUpdate{led: leds.Power, state: rules.PowerState(pools)},
 		ledUpdate{led: leds.Netdev, state: rules.NetState(anyLinkUp), busyTicks: d.netBusyTicks},
 	)
 
@@ -314,7 +351,11 @@ func (d *daemon) apply(ctx context.Context, forceAll bool) error {
 			disk, present := d.drives.BySerial[serial]
 			zfsState := rules.NotInPool
 			if present {
-				zfsState = d.zpool.DiskZFS(disk, d.drives)
+				if d.hasZpool {
+					zfsState = d.zpool.DiskZFS(disk, d.drives)
+				} else {
+					zfsState = rules.ZFSUnhealthy
+				}
 			}
 			bay = rules.Bay{
 				Configured:  true,
