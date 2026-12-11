@@ -1,0 +1,409 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/clevi/ugreen-led-daemon/internal/config"
+	"github.com/clevi/ugreen-led-daemon/internal/leds"
+	"github.com/clevi/ugreen-led-daemon/internal/rules"
+)
+
+type mutableFS struct {
+	mu    sync.RWMutex
+	files map[string][]byte
+}
+
+func newMutableFS(initial map[string]string) *mutableFS {
+	m := &mutableFS{files: make(map[string][]byte, len(initial))}
+	for k, v := range initial {
+		m.files[k] = []byte(v)
+	}
+	return m
+}
+
+func (m *mutableFS) set(name, data string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.files[name] = []byte(data)
+}
+
+func (m *mutableFS) Open(name string) (fs.File, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	fmap := make(fstest.MapFS, len(m.files))
+	for k, v := range m.files {
+		cp := append([]byte(nil), v...)
+		fmap[k] = &fstest.MapFile{Data: cp}
+	}
+	return fmap.Open(name)
+}
+
+func mustLoadConfig(t *testing.T, env ...string) config.Settings {
+	t.Helper()
+	cfg, err := config.Load(env, "")
+	if err != nil {
+		t.Fatalf("config.Load(%v) failed: %v", env, err)
+	}
+	return cfg
+}
+
+func TestDaemonWriteOnlyOnChangeAndActivity(t *testing.T) {
+	cfg := mustLoadConfig(t,
+		"ULD_BAYS=A1,,B2",
+		"ULD_NET_IF=eth0",
+		"ULD_DISK_ACTIVITY_EFFECT=blink",
+		"ULD_NET_ACTIVITY_EFFECT=blink",
+	)
+	procFS := newMutableFS(map[string]string{
+		"diskstats": "8 0 sda 10 0 0 0 20 0 0 0 0 0 0\n8 16 sdb 5 0 0 0 5 0 0 0 0 0 0\n",
+	})
+	netFS := newMutableFS(map[string]string{
+		"eth0/operstate":             "up\n",
+		"eth0/statistics/rx_packets": "100\n",
+		"eth0/statistics/tx_packets": "50\n",
+	})
+	var fake leds.Fake
+	var logBuf bytes.Buffer
+	now := time.Date(2026, 12, 11, 14, 0, 0, 0, time.UTC)
+
+	deps := runtimeDeps{
+		procFS: procFS,
+		netFS:  netFS,
+		runner: func(_ context.Context, name string, _ ...string) ([]byte, error) {
+			switch name {
+			case "lsblk":
+				return []byte(`{"blockdevices":[
+					{"name":"sda","pkname":null,"type":"disk","serial":"A1"},
+					{"name":"sda1","pkname":"sda","type":"part","serial":null},
+					{"name":"sdb","pkname":null,"type":"disk","serial":"B2"}
+				]}`), nil
+			case "zpool":
+				return []byte("  pool: tank\n state: ONLINE\n  scan: none requested\nconfig:\n\tNAME STATE READ WRITE CKSUM\n\ttank ONLINE 0 0 0\n\t  /dev/sda1 ONLINE 0 0 0\n"), nil
+			case "smartctl":
+				return []byte(`{"temperature":{"current":35}}`), nil
+			default:
+				return nil, fmt.Errorf("unexpected cmd %s", name)
+			}
+		},
+		now: func() time.Time { return now },
+	}
+
+	d := newDaemon(cfg, &fake, deps, newLogger(&logBuf, deps.now))
+	ctx := context.Background()
+
+	// Startup writes all 5 LEDs (power, netdev, disk1..disk3).
+	d.mergeStatus(d.collectStatus(ctx))
+	if err := d.apply(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if fake.Writes() != 5 {
+		t.Fatalf("startup writes = %d, want 5", fake.Writes())
+	}
+	if got, _ := fake.Look(leds.Disk(2)); got != (rules.Look{}) {
+		t.Errorf("empty bay disk2 look = %v, want off", got)
+	}
+	if got, _ := fake.Look(leds.Disk(3)); got.Color != (rules.Color{B: 255}) {
+		t.Errorf("unused bay disk3 color = %v, want blue", got.Color)
+	}
+
+	// Idle activity ticks do zero writes and log nothing.
+	d.primeActivity()
+	logBefore := logBuf.Len()
+	d.checkActivity()
+	_ = d.apply(ctx, false)
+	if fake.Writes() != 5 {
+		t.Errorf("idle tick writes = %d, want 5", fake.Writes())
+	}
+
+	// Disk1 and netdev start I/O -> 2 writes (both switch to blink), still zero log lines.
+	procFS.set("diskstats", "8 0 sda 11 0 0 0 20 0 0 0 0 0 0\n8 16 sdb 5 0 0 0 5 0 0 0 0 0 0\n")
+	netFS.set("eth0/statistics/rx_packets", "105\n")
+	d.checkActivity()
+	_ = d.apply(ctx, false)
+	if fake.Writes() != 7 {
+		t.Errorf("after I/O start writes = %d, want 7", fake.Writes())
+	}
+	if got, _ := fake.Look(leds.Disk(1)); got.Effect != rules.Blink {
+		t.Errorf("disk1 effect during I/O = %v, want blink", got.Effect)
+	}
+	if got, _ := fake.Look(leds.Netdev); got.Effect != rules.Blink {
+		t.Errorf("netdev effect during I/O = %v, want blink", got.Effect)
+	}
+
+	// Continued I/O under blink causes zero extra writes.
+	procFS.set("diskstats", "8 0 sda 15 0 0 0 20 0 0 0 0 0 0\n8 16 sdb 5 0 0 0 5 0 0 0 0 0 0\n")
+	netFS.set("eth0/statistics/rx_packets", "110\n")
+	d.checkActivity()
+	_ = d.apply(ctx, false)
+	if fake.Writes() != 7 {
+		t.Errorf("continued blink writes = %d, want 7", fake.Writes())
+	}
+
+	// Stopping I/O writes both back to solid.
+	d.checkActivity()
+	_ = d.apply(ctx, false)
+	if fake.Writes() != 9 {
+		t.Errorf("after I/O stop writes = %d, want 9", fake.Writes())
+	}
+	if got, _ := fake.Look(leds.Disk(1)); got.Effect != rules.Solid {
+		t.Errorf("disk1 effect after I/O = %v, want solid", got.Effect)
+	}
+	if logBuf.Len() != logBefore {
+		t.Errorf("activity ticks logged unexpectedly: %q", logBuf.String()[logBefore:])
+	}
+}
+
+func TestDaemonFlicker(t *testing.T) {
+	cfg := mustLoadConfig(t,
+		"ULD_BAYS=A1",
+		"ULD_NET_IF=eth0",
+		"ULD_DISK_ACTIVITY_EFFECT=flicker",
+	)
+	procFS := newMutableFS(map[string]string{
+		"diskstats": "8 0 sda 10 0 0 0 0 0 0 0 0 0 0\n",
+	})
+	netFS := newMutableFS(map[string]string{
+		"eth0/operstate":             "up\n",
+		"eth0/statistics/rx_packets": "0\n",
+		"eth0/statistics/tx_packets": "0\n",
+	})
+	var fake leds.Fake
+	var logBuf bytes.Buffer
+	deps := runtimeDeps{
+		procFS: procFS,
+		netFS:  netFS,
+		runner: func(_ context.Context, name string, _ ...string) ([]byte, error) {
+			switch name {
+			case "lsblk":
+				return []byte(`{"blockdevices":[{"name":"sda","pkname":null,"type":"disk","serial":"A1"},{"name":"sda1","pkname":"sda","type":"part","serial":null}]}`), nil
+			case "zpool":
+				return []byte("  pool: tank\n state: ONLINE\nconfig:\n\tNAME STATE READ WRITE CKSUM\n\ttank ONLINE 0 0 0\n\t  /dev/sda1 ONLINE 0 0 0\n"), nil
+			case "smartctl":
+				return []byte(`{"temperature":{"current":30}}`), nil
+			default:
+				return nil, errors.New("unexpected")
+			}
+		},
+		now: func() time.Time { return time.Date(2026, 12, 11, 14, 0, 0, 0, time.UTC) },
+	}
+
+	d := newDaemon(cfg, &fake, deps, newLogger(&logBuf, deps.now))
+	ctx := context.Background()
+	d.mergeStatus(d.collectStatus(ctx))
+	_ = d.apply(ctx, true)
+	d.primeActivity()
+
+	// 1st busy tick -> dark (Look{}).
+	procFS.set("diskstats", "8 0 sda 11 0 0 0 0 0 0 0 0 0 0\n")
+	d.checkActivity()
+	_ = d.apply(ctx, false)
+	if got, _ := fake.Look(leds.Disk(1)); got != (rules.Look{}) {
+		t.Errorf("1st flicker tick = %v, want off", got)
+	}
+
+	// 2nd busy tick -> lit green solid.
+	procFS.set("diskstats", "8 0 sda 12 0 0 0 0 0 0 0 0 0 0\n")
+	d.checkActivity()
+	_ = d.apply(ctx, false)
+	if got, _ := fake.Look(leds.Disk(1)); got.Color != (rules.Color{G: 255}) || got.Effect != rules.Solid {
+		t.Errorf("2nd flicker tick = %v, want green solid", got)
+	}
+}
+
+func TestDaemonKeepsLastStateOnErrorsAndStandby(t *testing.T) {
+	cfg := mustLoadConfig(t,
+		"ULD_BAYS=A1",
+		"ULD_NET_IF=eth0",
+		"ULD_TEMP_WARM=45",
+		"ULD_TEMP_HOT=50",
+		"ULD_NIGHT_START=23:00",
+		"ULD_NIGHT_END=07:00",
+		"ULD_NIGHT_BRIGHTNESS=16",
+	)
+	netFS := newMutableFS(map[string]string{
+		"eth0/operstate":             "up\n",
+		"eth0/statistics/rx_packets": "0\n",
+		"eth0/statistics/tx_packets": "0\n",
+	})
+	var fake leds.Fake
+	var logBuf bytes.Buffer
+	now := time.Date(2026, 12, 11, 14, 0, 0, 0, time.UTC)
+
+	lsblkOut := `{"blockdevices":[{"name":"sda","pkname":null,"type":"disk","serial":"A1"},{"name":"sda1","pkname":"sda","type":"part","serial":null}]}`
+	zpoolOut := "  pool: tank\n state: ONLINE\nconfig:\n\tNAME STATE READ WRITE CKSUM\n\ttank ONLINE 0 0 0\n\t  /dev/sda1 ONLINE 0 0 0\n"
+	smartOut := `{"temperature":{"current":46}}`
+	var lsblkErr, zpoolErr, smartErr error
+
+	deps := runtimeDeps{
+		procFS: newMutableFS(map[string]string{"diskstats": ""}),
+		netFS:  netFS,
+		runner: func(_ context.Context, name string, _ ...string) ([]byte, error) {
+			switch name {
+			case "lsblk":
+				return []byte(lsblkOut), lsblkErr
+			case "zpool":
+				return []byte(zpoolOut), zpoolErr
+			case "smartctl":
+				return []byte(smartOut), smartErr
+			default:
+				return nil, errors.New("unexpected")
+			}
+		},
+		now: func() time.Time { return now },
+	}
+
+	d := newDaemon(cfg, &fake, deps, newLogger(&logBuf, deps.now))
+	ctx := context.Background()
+
+	// Initial check: disk1 is WARM (46°C -> yellow, brightness 128).
+	d.mergeStatus(d.collectStatus(ctx))
+	_ = d.apply(ctx, true)
+	if got, _ := fake.Look(leds.Disk(1)); got.Color != (rules.Color{R: 255, G: 255}) || got.Brightness != 128 {
+		t.Fatalf("initial disk1 look = %v, want yellow 128", got)
+	}
+
+	// Standby keeps last temperature (still WARM).
+	smartOut = `{"smartctl":{"messages":[{"string":"Device is in STANDBY mode, exit(2)"}]}}`
+	smartErr = errors.New("exit status 2")
+	d.mergeStatus(d.collectStatus(ctx))
+	_ = d.apply(ctx, false)
+	if got, _ := fake.Look(leds.Disk(1)); got.Color != (rules.Color{R: 255, G: 255}) {
+		t.Errorf("standby disk1 look = %v, want kept yellow (WARM)", got)
+	}
+
+	// Failing lsblk, zpool, and smartctl keep last known state instead of flipping to FAULT.
+	lsblkErr = errors.New("lsblk failed")
+	zpoolErr = errors.New("zpool failed")
+	smartOut = ""
+	smartErr = errors.New("smartctl failed")
+	d.mergeStatus(d.collectStatus(ctx))
+	_ = d.apply(ctx, false)
+	if got, _ := fake.Look(leds.Disk(1)); got.Color != (rules.Color{R: 255, G: 255}) {
+		t.Errorf("failed checks disk1 look = %v, want kept yellow (WARM)", got)
+	}
+
+	// Night mode dims WARM (notice < error) to brightness 16.
+	now = time.Date(2026, 12, 11, 23, 30, 0, 0, time.UTC)
+	_ = d.apply(ctx, false)
+	if got, _ := fake.Look(leds.Disk(1)); got.Brightness != 16 {
+		t.Errorf("night WARM brightness = %d, want 16", got.Brightness)
+	}
+
+	// A successful lsblk where the configured drive disappeared IS FAULT (and overrides night brightness).
+	lsblkErr = nil
+	zpoolErr = nil
+	lsblkOut = `{"blockdevices":[]}`
+	d.mergeStatus(d.collectStatus(ctx))
+	_ = d.apply(ctx, false)
+	if got, _ := fake.Look(leds.Disk(1)); got.Color != (rules.Color{R: 255}) || got.Effect != rules.Blink || got.Brightness != 128 {
+		t.Errorf("missing drive at night look = %v, want red blink 128", got)
+	}
+	if !strings.Contains(logBuf.String(), "disk1: WARM -> FAULT") {
+		t.Errorf("expected state transition log, got:\n%s", logBuf.String())
+	}
+}
+
+func TestDaemonRetriesFailedWrite(t *testing.T) {
+	cfg := mustLoadConfig(t, "ULD_BAYS=A1", "ULD_NET_IF=eth0")
+	var fake leds.Fake
+	var logBuf bytes.Buffer
+	deps := fakeHostDeps(t, &fake)
+	d := newDaemon(cfg, &fake, deps, newLogger(&logBuf, deps.now))
+	ctx := context.Background()
+
+	d.mergeStatus(d.collectStatus(ctx))
+	fake.Err = errors.New("temporary i2c failure")
+	if err := d.apply(ctx, true); err == nil {
+		t.Fatal("expected write error")
+	}
+	if fake.Writes() != 0 {
+		t.Fatalf("writes = %d, want 0", fake.Writes())
+	}
+
+	// Once hardware recovers, next apply writes all LEDs even with forceAll=false.
+	fake.Err = nil
+	if err := d.apply(ctx, false); err != nil {
+		t.Fatalf("retry apply failed: %v", err)
+	}
+	if fake.Writes() != 3 {
+		t.Errorf("writes after retry = %d, want 3", fake.Writes())
+	}
+}
+
+func TestDaemonLoopNonOverlappingAndCleanShutdown(t *testing.T) {
+	cfg := mustLoadConfig(t,
+		"ULD_BAYS=A1",
+		"ULD_NET_IF=eth0",
+		"ULD_ACTIVITY_MS=10",
+		"ULD_STATUS_MS=15",
+	)
+	var fake leds.Fake
+	var logBuf bytes.Buffer
+	var inFlight atomic.Int32
+	var maxInFlight atomic.Int32
+	var statusRuns atomic.Int32
+
+	deps := fakeHostDeps(t, &fake)
+	origRunner := deps.runner
+	deps.runner = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == "lsblk" {
+			cur := inFlight.Add(1)
+			defer inFlight.Add(-1)
+			for {
+				prev := maxInFlight.Load()
+				if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			statusRuns.Add(1)
+			// Hold longer than ULD_STATUS_MS so overlapping calls would happen if unguarded.
+			select {
+			case <-time.After(25 * time.Millisecond):
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return origRunner(ctx, name, args...)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	d := newDaemon(cfg, &fake, deps, newLogger(&logBuf, deps.now))
+
+	done := make(chan error, 1)
+	go func() {
+		done <- d.runLoop(ctx)
+	}()
+
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("runLoop returned error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("runLoop did not exit cleanly after cancel")
+	}
+
+	if maxInFlight.Load() > 1 {
+		t.Errorf("max concurrent status checks = %d, want <= 1", maxInFlight.Load())
+	}
+	if statusRuns.Load() < 2 {
+		t.Errorf("statusRuns = %d, want at least 2", statusRuns.Load())
+	}
+	// Shutdown must leave LEDs as they are (still lit, not turned off).
+	if got, ok := fake.Look(leds.Power); !ok || got == (rules.Look{}) {
+		t.Errorf("power look after shutdown = %v (ok=%v), want lit", got, ok)
+	}
+}

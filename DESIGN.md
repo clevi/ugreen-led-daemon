@@ -2,7 +2,7 @@
 
 How `ugreen-led-daemon` works. [README.md](./README.md) is the reference for
 what each LED shows and every setting; this file explains how the daemon gets
-there. It is a plan: nothing is built yet.
+there.
 
 ## Goals
 
@@ -174,7 +174,8 @@ by systemd, that exists only in memory and is recreated at every boot.
 
 - **Staying up:** systemd restarts it 5 seconds after any crash. A lock file
   (`/run/ugreen-led-daemon.lock`) still guards against a second copy started
-  by hand.
+  by hand. `--dry-run` skips the lock file so it can run alongside a live
+  daemon.
 - **After a reboot:** the transient service is gone with the old boot, and
   the post-init script creates it again. The pool holding the binary must be
   unlocked by then, which is automatic for key-encrypted pools; with a
@@ -241,6 +242,9 @@ loop's step of the build plan.
 `--once --dry-run` is the quickest way to check settings on a new machine.
 `--dry-run` on its own lets you watch states and activity change live without
 touching the LEDs.
+
+Flag names use hyphens (`--dry-run`) following standard Unix CLI style, as a
+deliberate exception to Google's Go best-practices `snake_case` flag rule.
 
 ## Code and releases
 

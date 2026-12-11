@@ -2,11 +2,18 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/clevi/ugreen-led-daemon/internal/config"
+	"github.com/clevi/ugreen-led-daemon/internal/leds"
 )
 
 // setVersion sets the linker version for one test.
@@ -15,6 +22,58 @@ func setVersion(t *testing.T, v string) {
 	orig := version
 	version = v
 	t.Cleanup(func() { version = orig })
+}
+
+func fakeHostDeps(t *testing.T, writer leds.Writer) runtimeDeps {
+	t.Helper()
+	lsblkJSON := `{"blockdevices":[
+		{"name":"sda","pkname":null,"type":"disk","serial":"A1"},
+		{"name":"sda1","pkname":"sda","type":"part","serial":null},
+		{"name":"sdb","pkname":null,"type":"disk","serial":"B2"},
+		{"name":"sdb1","pkname":"sdb","type":"part","serial":null}
+	]}`
+	zpoolOut := `  pool: tank
+ state: ONLINE
+  scan: none requested
+config:
+	NAME        STATE     READ WRITE CKSUM
+	tank        ONLINE       0     0     0
+	  mirror-0  ONLINE       0     0     0
+	    /dev/sda1  ONLINE    0     0     0
+	    /dev/sdb1  ONLINE    0     0     0
+`
+	smartOut := `{"temperature":{"current":34}}`
+
+	return runtimeDeps{
+		procFS: fstest.MapFS{
+			"diskstats": &fstest.MapFile{Data: []byte(
+				"   8       0 sda 10 0 0 0 20 0 0 0 0 0 0\n" +
+					"   8      16 sdb 5 0 0 0 5 0 0 0 0 0 0\n",
+			)},
+		},
+		netFS: fstest.MapFS{
+			"eth0/operstate":             &fstest.MapFile{Data: []byte("up\n")},
+			"eth0/statistics/rx_packets": &fstest.MapFile{Data: []byte("100\n")},
+			"eth0/statistics/tx_packets": &fstest.MapFile{Data: []byte("50\n")},
+		},
+		runner: func(_ context.Context, name string, _ ...string) ([]byte, error) {
+			switch name {
+			case "lsblk":
+				return []byte(lsblkJSON), nil
+			case "zpool":
+				return []byte(zpoolOut), nil
+			case "smartctl":
+				return []byte(smartOut), nil
+			default:
+				return nil, errors.New("unexpected command: " + name)
+			}
+		},
+		lockPath: filepath.Join(t.TempDir(), "ugreen-led-daemon.lock"),
+		now:      func() time.Time { return time.Date(2026, 12, 11, 14, 0, 0, 0, time.UTC) },
+		newCLI: func(context.Context, config.Settings) (leds.Writer, error) {
+			return writer, nil
+		},
+	}
 }
 
 func TestRun(t *testing.T) {
@@ -49,7 +108,7 @@ func TestRun(t *testing.T) {
 			name:           "help flag",
 			args:           []string{"--help"},
 			wantCode:       0,
-			wantStderrPart: "-version",
+			wantStderrPart: "-dry-run",
 		},
 		{
 			name:           "unknown flag",
@@ -64,17 +123,19 @@ func TestRun(t *testing.T) {
 			wantStderrPart: "unexpected arguments",
 		},
 		{
-			name:           "valid settings, but the loop isn't built yet",
-			args:           nil,
+			name:           "once dry-run from env",
+			args:           []string{"--once", "--dry-run"},
 			environ:        validEnv,
-			wantCode:       1,
-			wantStderrPart: "not implemented",
+			wantCode:       0,
+			wantStdout:     "power: #ffffff solid 128\nnetdev: #ffffff solid 128\ndisk1: #00ff00 solid 128\ndisk2: #00ff00 solid 128\n",
+			wantStderrPart: "starting",
 		},
 		{
-			name:           "settings from a config file",
-			args:           []string{"--config", configFile},
-			wantCode:       1,
-			wantStderrPart: "not implemented",
+			name:           "once dry-run from config file",
+			args:           []string{"--config", configFile, "--once", "--dry-run"},
+			wantCode:       0,
+			wantStdout:     "power: #ffffff solid 128\nnetdev: #ffffff solid 128\ndisk1: #00ff00 solid 128\n",
+			wantStderrPart: "starting",
 		},
 		{
 			name:           "missing config file",
@@ -96,6 +157,13 @@ func TestRun(t *testing.T) {
 			wantStderrPart: "ULD_BRIGHTNESS=\"300\"",
 		},
 		{
+			name:           "nonexistent network interfaces fail at startup",
+			args:           []string{"--once", "--dry-run"},
+			environ:        []string{"ULD_BAYS=A1", "ULD_NET_IF=nope0,nope1"},
+			wantCode:       2,
+			wantStderrPart: "ULD_NET_IF: interface \"nope1\" does not exist",
+		},
+		{
 			name:       "version skips settings",
 			args:       []string{"--version"},
 			environ:    []string{"ULD_BOGUS=1"},
@@ -106,8 +174,10 @@ func TestRun(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			var fake leds.Fake
+			deps := fakeHostDeps(t, &fake)
 			var stdout, stderr bytes.Buffer
-			gotCode := run(tc.args, tc.environ, &stdout, &stderr)
+			gotCode := run(context.Background(), tc.args, tc.environ, &stdout, &stderr, deps)
 
 			if gotCode != tc.wantCode {
 				t.Errorf("run(%v) code = %d, want %d (stderr=%q)", tc.args, gotCode, tc.wantCode, stderr.String())
@@ -123,6 +193,51 @@ func TestRun(t *testing.T) {
 				t.Errorf("run(%v) stderr = %q, want substring %q", tc.args, got, tc.wantStderrPart)
 			}
 		})
+	}
+}
+
+func TestRunOnceHardwareAndLock(t *testing.T) {
+	validEnv := []string{"ULD_BAYS=A1,B2", "ULD_NET_IF=eth0"}
+	var fake leds.Fake
+	deps := fakeHostDeps(t, &fake)
+
+	var stdout, stderr bytes.Buffer
+	code := run(context.Background(), []string{"--once"}, validEnv, &stdout, &stderr, deps)
+	if code != 0 {
+		t.Fatalf("run(--once) = %d, want 0 (stderr=%q)", code, stderr.String())
+	}
+	if fake.Writes() != 4 {
+		t.Errorf("writes = %d, want 4", fake.Writes())
+	}
+
+	// Failing writer returns exit code 1 under --once.
+	fake.Err = errors.New("i2c bus error")
+	stdout.Reset()
+	stderr.Reset()
+	code = run(context.Background(), []string{"--once"}, validEnv, &stdout, &stderr, deps)
+	if code != 1 {
+		t.Errorf("run(--once) with failing writer = %d, want 1", code)
+	}
+	fake.Err = nil
+
+	// Holding the lock blocks a normal run, but --dry-run still works.
+	release, err := acquireLock(deps.lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = release() }()
+
+	stderr.Reset()
+	code = run(context.Background(), []string{"--once"}, validEnv, &stdout, &stderr, deps)
+	if code != 1 || !strings.Contains(stderr.String(), "already running") {
+		t.Errorf("run(--once) while locked: code=%d stderr=%q", code, stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = run(context.Background(), []string{"--once", "--dry-run"}, validEnv, &stdout, &stderr, deps)
+	if code != 0 {
+		t.Errorf("run(--once --dry-run) while locked: code=%d stderr=%q", code, stderr.String())
 	}
 }
 
