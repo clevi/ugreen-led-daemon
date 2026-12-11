@@ -191,13 +191,25 @@ values in the README:
 - `ULD_BAYS` has 1 to 8 entries, at least one non-empty, with no serial twice.
 - `ULD_NET_IF` has at least one interface; interfaces that don't exist are
   an error at startup (a link that later drops is `DOWN`, not an error).
+- `ULD_CLI`, if set, is an absolute path.
 - `ULD_TEMP_WARM` is below `ULD_TEMP_HOT`.
-- Brightness values are 0 to 255; timings are whole numbers of at least 1.
+- Brightness values are 0 to 255; timings are whole numbers from 1 to
+  86400000 ms (one day); temperatures are whole numbers.
 - `ULD_NIGHT_START` and `ULD_NIGHT_END` are both set or both unset, in
-  `HH:MM`, and different. Night uses the system's local time zone.
+  `HH:MM` (two digits each), and different. Night uses the system's local
+  time zone. The start minute is inside the night; the end minute isn't.
 - The config file has one `KEY=value` per line; blank lines and lines
   starting with `#` are ignored; values aren't quoted. Unknown `ULD_` keys,
   in the file or the environment, are errors, so typos don't pass silently.
+  So are other keys in the file, and a key set twice in the file. The same
+  file works as the systemd `EnvironmentFile`.
+- An empty value is the same as unset.
+- Every problem is reported at once, one per line, not just the first.
+
+All of this is in `internal/config`, which touches nothing but the
+environment and the config file. The one check that needs the host,
+whether each `ULD_NET_IF` interface exists, runs at startup in the main
+loop's step of the build plan.
 
 ## Command line
 
@@ -249,7 +261,8 @@ Each step is its own pull request, with tests, and leaves `main` working.
    `smartctl -j`, `/proc/diskstats` and `/sys/class/net`, tested on captured
    output in `testdata/`. Partitions (`sda1`) map to their disk (`sda`).
 6. **LEDs and main loop:** `internal/leds` (CLI writer with download and
-   checksum, plus a fake), the two timers, write-only-on-change,
+   checksum, plus a fake), the check that each `ULD_NET_IF` interface
+   exists, the two timers, write-only-on-change,
    `--once`, `--dry-run`, logging with repeated-error summaries, the lock
    file and `SIGTERM`.
 7. **Release:** a tag `vX.Y.Z` workflow that builds the static binary and
