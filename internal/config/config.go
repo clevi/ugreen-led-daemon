@@ -452,3 +452,20 @@ func parsePeriod(v string) (Period, error) {
 	}
 	return Period{onD, offD}, nil
 }
+
+// LookParams returns the settings that decide each LED's look.
+func (s Settings) LookParams() rules.Params {
+	return rules.Params{
+		Styles:          s.Styles,
+		DiskActivity:    s.DiskActivity,
+		NetActivity:     s.NetActivity,
+		Brightness:      s.Brightness,
+		NightBrightness: s.NightBrightness,
+		NightOverride:   s.NightOverride,
+	}
+}
+
+// Thresholds returns the WARM and HOT temperatures.
+func (s Settings) Thresholds() rules.Thresholds {
+	return rules.Thresholds{Unit: s.TempUnit, Warm: s.TempWarm, Hot: s.TempHot}
+}

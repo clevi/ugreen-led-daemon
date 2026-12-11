@@ -83,16 +83,23 @@ For each LED, in order:
 3. **Brightness:** `ULD_BRIGHTNESS`, or during night mode
    `ULD_NIGHT_BRIGHTNESS` for states below `ULD_NIGHT_OVERRIDE_LEVEL`.
 
+A look whose color is `off` or whose brightness is 0 is simply "off", the
+same however it got there, so switching between two kinds of off never
+causes a write.
+
 ### Activity effects
 
 - **`blink`:** when activity starts, the LED is set to the controller's
   hardware blink (`ULD_BLINK_MS`); when it stops, back to the state's look.
   The daemon writes only on those transitions. A busy drive blinks at a
   steady rhythm however much I/O there is.
-- **`flicker`:** every activity tick, the LED is on if there was I/O in that
-  tick and off if not. The pattern follows real I/O, at the cost of up to one
+- **`flicker`:** while there's I/O, the LED goes dark and lit on alternate
+  activity ticks, starting dark, so even one tick of I/O shows as a short
+  dark flash. When the I/O stops it goes back to the state's look. Like a
+  network port light, the pattern follows real I/O, at the cost of up to one
   write per LED per tick. With the CLI (below) that's one process start per
-  write; native writes make it nearly free.
+  write; native writes make it nearly free. The main loop counts busy ticks
+  in a row per LED and the rules pick dark or lit from that count.
 
 ## Writing to the LEDs
 
@@ -114,7 +121,7 @@ Pinned release and how each look maps to CLI flags:
 | Asset | `ugreen_leds_cli` |
 | sha256 | `415ef659b0cf5569184abe7f946dbda90ef7c03db4043fbe84e382127b928723` (checked 2026-12-09) |
 | LED names | `power`, `netdev`, `disk1` to `disk8`; bay N is `diskN` |
-| Color `off` | `ugreen_leds_cli <led> -off` |
+| Off (color `off` or brightness 0) | `ugreen_leds_cli <led> -off` |
 | `solid` | `ugreen_leds_cli <led> -on -color R G B -brightness B` |
 | `blink` | the same, plus `-blink T_ON T_OFF` (from `ULD_BLINK_MS`) |
 | `breath` | the same, plus `-breath T_ON T_OFF` (from `ULD_BREATH_MS`) |

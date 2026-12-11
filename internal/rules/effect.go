@@ -49,8 +49,8 @@ const (
 	ActivityOff ActivityEffect = iota
 	// ActivityBlink sets the LED to hardware blink while there is I/O.
 	ActivityBlink
-	// ActivityFlicker turns the LED on and off with each activity tick
-	// that saw I/O.
+	// ActivityFlicker alternates dark and lit on consecutive busy ticks,
+	// starting dark, and shows the state when idle.
 	ActivityFlicker
 )
 
