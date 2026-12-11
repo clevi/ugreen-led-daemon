@@ -41,7 +41,7 @@ func TestLoggerErrorSummary(t *testing.T) {
 	now = now.Add(1 * time.Minute)
 	l.Error("smartctl:sda", errBoom)
 	l.Clear("smartctl:sda")
-	want += "ugreen-led-daemon: smartctl:sda: smartctl failed (repeated 1 times)\n"
+	want += "ugreen-led-daemon: smartctl:sda: smartctl failed (repeated 1 time)\n"
 	if got := buf.String(); got != want {
 		t.Fatalf("after clear got:\n%s\nwant:\n%s", got, want)
 	}
@@ -67,9 +67,9 @@ func TestLoggerChangedErrorAndFlush(t *testing.T) {
 
 	want := "" +
 		"ugreen-led-daemon: zpool: err A\n" +
-		"ugreen-led-daemon: zpool: err A (repeated 1 times)\n" +
+		"ugreen-led-daemon: zpool: err A (repeated 1 time)\n" +
 		"ugreen-led-daemon: zpool: err B\n" +
-		"ugreen-led-daemon: zpool: err B (repeated 1 times)\n"
+		"ugreen-led-daemon: zpool: err B (repeated 1 time)\n"
 	if got := buf.String(); got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
 	}

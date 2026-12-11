@@ -29,7 +29,7 @@ type Params struct {
 	// Brightness is every LED's brightness.
 	Brightness uint8
 	// NightBrightness is the brightness at night of states below
-	// NightOverride.
+	// NightOverride, capped at Brightness.
 	NightBrightness uint8
 	// NightOverride is the lowest level that keeps Brightness at night.
 	// LevelNone dims every state.
@@ -57,7 +57,7 @@ func (p Params) Look(s State, m Moment) Look {
 
 	brightness := p.Brightness
 	if m.Night && !p.keepsBrightnessAtNight(s) {
-		brightness = p.NightBrightness
+		brightness = min(p.Brightness, p.NightBrightness)
 	}
 	if style.Color.IsOff() || brightness == 0 {
 		return Look{}

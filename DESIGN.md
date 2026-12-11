@@ -51,7 +51,7 @@ settings, with no I/O, so the rules in the README can be tested exhaustively.
 | --- | --- | --- |
 | Drive per bay | Serial numbers in `ULD_BAYS`, matched to devices (`sda`, …) by `lsblk --json --list --output NAME,PKNAME,TYPE,SERIAL` | Every bay state; a serial with no device is `FAULT` |
 | ZFS device state | `zpool status -LP`: the state of the drive's partition in any pool | `FAULT`, `UNUSED`, `OK` |
-| Pool state, scrub, resilver | `zpool status -LP`: each pool's state and scan line | Power `FAULT`, `RESILVER`, `SCRUB` |
+| Pool state, scrub, resilver | `zpool status -LP`: each pool's state, scan and errors lines | Power `FAULT`, `RESILVER`, `SCRUB` |
 | Temperature | `smartctl --nocheck=standby --json --attributes /dev/<disk>`: `temperature.current` | `HOT`, `WARM` |
 | Link | `/sys/class/net/<if>/operstate` | Network `DOWN`, `UP` |
 | Disk activity | `/proc/diskstats`: reads and writes completed | Bay activity |
@@ -68,10 +68,15 @@ Details:
   matters when the output has no temperature.
 - **ZFS device states:** a disk takes the worst state of its partitions in
   any pool. `ONLINE`, and `AVAIL` or `INUSE` for a hot spare, are healthy;
-  anything else is `FAULT`. A drive ZFS has lost shows only by GUID ("was
-  /dev/sdb1"), which isn't matched, since that name may now belong to
-  another drive; the bay is `FAULT` anyway because its serial has no device.
-  A scan is running when its line says "in progress"; a paused scrub isn't.
+  anything else is `FAULT` (an active spare's fault under `spare-N` isn't
+  hidden by `INUSE` under `spares`). A drive ZFS has lost may show only by
+  GUID ("was /dev/sdb1") or an unresolved path; those aren't matched by
+  name, since names can change. When ZFS has an unmatched unhealthy device,
+  any configured present drive not in a pool is treated as `FAULT` rather
+  than `UNUSED`, so a dying drive whose partition table vanished never shows
+  blue. A pool with data errors (`errors:` other than "No known data
+  errors") is also unhealthy for the power LED. A scan is running when its
+  line says "in progress"; a paused scrub isn't.
 - **`lsblk` maps partitions to disks:** each device's `PKNAME` is followed
   up to a `disk`, so `sda1` in `zpool status` belongs to `sda`. Only whole
   disks are matched by serial.
@@ -80,8 +85,9 @@ Details:
 - **Temperatures are compared in the unit of `ULD_TEMP_UNIT`.** `smartctl`
   reports Celsius; the daemon converts before comparing.
 - **A failed check keeps the last known state** for that input and logs the
-  error, rather than flipping LEDs to a guess. The exception is a configured
-  drive that disappears, which is `FAULT` by definition.
+  error, rather than flipping LEDs to a guess. If `zpool` has never succeeded
+  yet, power and present bays report `FAULT` rather than guessing `OK` or
+  `UNUSED`. A configured drive that disappears is `FAULT` by definition.
 
 ## Computing a look
 
@@ -139,8 +145,8 @@ Pinned release and how each look maps to CLI flags:
 | `breath` | the same, plus `-breath T_ON T_OFF` (from `ULD_BREATH_MS`) |
 
 Brightness must be set on every write: the GT leaves its LEDs at brightness 0
-after its startup pattern. At startup the daemon writes every LED once, so
-the panel matches its state even if something else changed it.
+after its startup pattern. At startup the daemon writes every configured LED
+once, so the panel matches its state even if something else changed it.
 
 **Later: direct I²C.** The controller is at address `0x3a` on the SMBus
 adapter, and each LED is set by a 12-byte write with a checksum (documented
@@ -167,7 +173,7 @@ by systemd, that exists only in memory and is recreated at every boot.
 
   ```sh
   systemd-run --unit=ugreen-led-daemon \
-    -p Restart=always -p RestartSec=5 \
+    -p Restart=always -p RestartSec=5 -p RestartPreventExitStatus=2 \
     -p EnvironmentFile=/mnt/<pool>/tools/ugreen-led-daemon.env \
     /mnt/<pool>/tools/ugreen-led-daemon
   ```
@@ -211,6 +217,7 @@ values in the README:
 - `ULD_BAYS` has 1 to 8 entries, at least one non-empty, with no serial twice.
 - `ULD_NET_IF` has at least one interface; interfaces that don't exist are
   an error at startup (a link that later drops is `DOWN`, not an error).
+- `ULD_CLI`, if set, is an absolute path.
 - `ULD_TEMP_WARM` is below `ULD_TEMP_HOT`.
 - Brightness values are 0 to 255; timings are whole numbers from 1 to
   86400000 ms (one day); temperatures are whole numbers.

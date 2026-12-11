@@ -240,9 +240,10 @@ func TestDaemonKeepsLastStateOnErrorsAndStandby(t *testing.T) {
 	now := time.Date(2026, 12, 11, 14, 0, 0, 0, time.UTC)
 
 	lsblkOut := `{"blockdevices":[{"name":"sda","pkname":null,"type":"disk","serial":"A1"},{"name":"sda1","pkname":"sda","type":"part","serial":null}]}`
-	zpoolOut := "  pool: tank\n state: ONLINE\nconfig:\n\tNAME STATE READ WRITE CKSUM\n\ttank ONLINE 0 0 0\n\t  /dev/sda1 ONLINE 0 0 0\n"
-	smartOut := `{"temperature":{"current":46}}`
+	zpoolOut := "  pool: tank\n state: ONLINE\n  scan: scrub in progress since Fri Dec 11 00:00:00 2026\nconfig:\n\tNAME STATE READ WRITE CKSUM\n\ttank ONLINE 0 0 0\n\t  /dev/sda1 ONLINE 0 0 0\n"
+	smartOut := `{"temperature":{"current":35}}`
 	var lsblkErr, zpoolErr, smartErr error
+	var smartCalls int
 
 	deps := runtimeDeps{
 		procFS: newMutableFS(map[string]string{"diskstats": ""}),
@@ -254,6 +255,7 @@ func TestDaemonKeepsLastStateOnErrorsAndStandby(t *testing.T) {
 			case "zpool":
 				return []byte(zpoolOut), zpoolErr
 			case "smartctl":
+				smartCalls++
 				return []byte(smartOut), smartErr
 			default:
 				return nil, errors.New("unexpected")
@@ -265,11 +267,52 @@ func TestDaemonKeepsLastStateOnErrorsAndStandby(t *testing.T) {
 	d := newDaemon(cfg, &fake, deps, newLogger(&logBuf, deps.now))
 	ctx := context.Background()
 
-	// Initial check: disk1 is WARM (46°C -> yellow, brightness 128).
+	wantScrub := rules.Look{Color: rules.Color{R: 255, G: 255, B: 255}, Effect: rules.Breath, Brightness: 128}
+	wantDiskOK := rules.Look{Color: rules.Color{G: 255}, Effect: rules.Solid, Brightness: 128}
+	wantDiskWarm := rules.Look{Color: rules.Color{R: 255, G: 255}, Effect: rules.Solid, Brightness: 128}
+
+	// Initial check: pool is SCRUB, disk1 is cool (35°C -> OK, green 128).
 	d.mergeStatus(d.collectStatus(ctx))
 	_ = d.apply(ctx, true)
-	if got, _ := fake.Look(leds.Disk(1)); got.Color != (rules.Color{R: 255, G: 255}) || got.Brightness != 128 {
-		t.Fatalf("initial disk1 look = %v, want yellow 128", got)
+	if got, _ := fake.Look(leds.Power); got != wantScrub {
+		t.Fatalf("initial power look = %v, want %v (SCRUB)", got, wantScrub)
+	}
+	if got, _ := fake.Look(leds.Disk(1)); got != wantDiskOK {
+		t.Fatalf("initial disk1 look = %v, want %v (OK)", got, wantDiskOK)
+	}
+
+	// Failing zpool on its own (with temp below WARM) keeps both power SCRUB
+	// and bay OK instead of flipping power to OK/FAULT or bay to UNUSED.
+	zpoolErr = errors.New("zpool failed")
+	d.mergeStatus(d.collectStatus(ctx))
+	_ = d.apply(ctx, false)
+	if got, _ := fake.Look(leds.Power); got != wantScrub {
+		t.Errorf("after zpool error power look = %v, want kept %v (SCRUB)", got, wantScrub)
+	}
+	if got, _ := fake.Look(leds.Disk(1)); got != wantDiskOK {
+		t.Errorf("after zpool error disk1 look = %v, want kept %v (OK)", got, wantDiskOK)
+	}
+	zpoolErr = nil
+
+	// Failing lsblk on its own keeps both power SCRUB and bay OK instead of
+	// flipping the bay to FAULT.
+	lsblkErr = errors.New("lsblk failed")
+	d.mergeStatus(d.collectStatus(ctx))
+	_ = d.apply(ctx, false)
+	if got, _ := fake.Look(leds.Power); got != wantScrub {
+		t.Errorf("after lsblk error power look = %v, want kept %v (SCRUB)", got, wantScrub)
+	}
+	if got, _ := fake.Look(leds.Disk(1)); got != wantDiskOK {
+		t.Errorf("after lsblk error disk1 look = %v, want kept %v (OK)", got, wantDiskOK)
+	}
+	lsblkErr = nil
+
+	// Drive warms to 46°C -> WARM (yellow, brightness 128).
+	smartOut = `{"temperature":{"current":46}}`
+	d.mergeStatus(d.collectStatus(ctx))
+	_ = d.apply(ctx, false)
+	if got, _ := fake.Look(leds.Disk(1)); got != wantDiskWarm {
+		t.Fatalf("warm disk1 look = %v, want %v (WARM)", got, wantDiskWarm)
 	}
 
 	// Standby keeps last temperature (still WARM).
@@ -277,20 +320,33 @@ func TestDaemonKeepsLastStateOnErrorsAndStandby(t *testing.T) {
 	smartErr = errors.New("exit status 2")
 	d.mergeStatus(d.collectStatus(ctx))
 	_ = d.apply(ctx, false)
-	if got, _ := fake.Look(leds.Disk(1)); got.Color != (rules.Color{R: 255, G: 255}) {
-		t.Errorf("standby disk1 look = %v, want kept yellow (WARM)", got)
+	if got, _ := fake.Look(leds.Power); got != wantScrub {
+		t.Errorf("standby power look = %v, want kept %v (SCRUB)", got, wantScrub)
+	}
+	if got, _ := fake.Look(leds.Disk(1)); got != wantDiskWarm {
+		t.Errorf("standby disk1 look = %v, want kept %v (WARM)", got, wantDiskWarm)
 	}
 
-	// Failing lsblk, zpool, and smartctl keep last known state instead of flipping to FAULT.
-	lsblkErr = errors.New("lsblk failed")
-	zpoolErr = errors.New("zpool failed")
+	// Failing smartctl on its own (lsblk succeeds so smartctl runs) keeps last
+	// temperature and logs the error.
+	smartBefore := smartCalls
 	smartOut = ""
 	smartErr = errors.New("smartctl failed")
 	d.mergeStatus(d.collectStatus(ctx))
 	_ = d.apply(ctx, false)
-	if got, _ := fake.Look(leds.Disk(1)); got.Color != (rules.Color{R: 255, G: 255}) {
-		t.Errorf("failed checks disk1 look = %v, want kept yellow (WARM)", got)
+	if smartCalls != smartBefore+1 {
+		t.Errorf("smartctl calls = %d, want %d", smartCalls, smartBefore+1)
 	}
+	if got, _ := fake.Look(leds.Power); got != wantScrub {
+		t.Errorf("after smartctl error power look = %v, want kept %v (SCRUB)", got, wantScrub)
+	}
+	if got, _ := fake.Look(leds.Disk(1)); got != wantDiskWarm {
+		t.Errorf("after smartctl error disk1 look = %v, want kept %v (WARM)", got, wantDiskWarm)
+	}
+	if !strings.Contains(logBuf.String(), "smartctl:sda") {
+		t.Errorf("expected smartctl error in log, got:\n%s", logBuf.String())
+	}
+	smartErr = nil
 
 	// Night mode dims WARM (notice < error) to brightness 16.
 	now = time.Date(2026, 12, 11, 23, 30, 0, 0, time.UTC)
@@ -300,8 +356,6 @@ func TestDaemonKeepsLastStateOnErrorsAndStandby(t *testing.T) {
 	}
 
 	// A successful lsblk where the configured drive disappeared IS FAULT (and overrides night brightness).
-	lsblkErr = nil
-	zpoolErr = nil
 	lsblkOut = `{"blockdevices":[]}`
 	d.mergeStatus(d.collectStatus(ctx))
 	_ = d.apply(ctx, false)
@@ -313,11 +367,59 @@ func TestDaemonKeepsLastStateOnErrorsAndStandby(t *testing.T) {
 	}
 }
 
-func TestDaemonRetriesFailedWrite(t *testing.T) {
+func TestDaemonStartupZpoolFailureFailsLoud(t *testing.T) {
 	cfg := mustLoadConfig(t, "ULD_BAYS=A1", "ULD_NET_IF=eth0")
 	var fake leds.Fake
 	var logBuf bytes.Buffer
 	deps := fakeHostDeps(t, &fake)
+	origRunner := deps.runner
+	zpoolFail := true
+	deps.runner = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == "zpool" && zpoolFail {
+			return nil, errors.New("zpool failed")
+		}
+		return origRunner(ctx, name, args...)
+	}
+
+	d := newDaemon(cfg, &fake, deps, newLogger(&logBuf, deps.now))
+	ctx := context.Background()
+
+	// If zpool has never succeeded, runOnce returns an error and both power and
+	// present configured bays show FAULT (red blink) instead of guessing OK/UNUSED.
+	if err := d.runOnce(ctx); err == nil {
+		t.Fatal("runOnce with failing zpool = nil, want error")
+	}
+	wantFault := rules.Look{Color: rules.Color{R: 255}, Effect: rules.Blink, Brightness: 128}
+	if got, _ := fake.Look(leds.Power); got != wantFault {
+		t.Errorf("startup zpool error power look = %v, want %v (FAULT)", got, wantFault)
+	}
+	if got, _ := fake.Look(leds.Disk(1)); got != wantFault {
+		t.Errorf("startup zpool error disk1 look = %v, want %v (FAULT)", got, wantFault)
+	}
+
+	// Once zpool succeeds, LEDs transition to their real healthy states.
+	zpoolFail = false
+	d.mergeStatus(d.collectStatus(ctx))
+	if err := d.apply(ctx, false); err != nil {
+		t.Fatalf("apply after zpool recovery failed: %v", err)
+	}
+	wantPowerOK := rules.Look{Color: rules.Color{R: 255, G: 255, B: 255}, Effect: rules.Solid, Brightness: 128}
+	wantDiskOK := rules.Look{Color: rules.Color{G: 255}, Effect: rules.Solid, Brightness: 128}
+	if got, _ := fake.Look(leds.Power); got != wantPowerOK {
+		t.Errorf("recovered power look = %v, want %v (OK)", got, wantPowerOK)
+	}
+	if got, _ := fake.Look(leds.Disk(1)); got != wantDiskOK {
+		t.Errorf("recovered disk1 look = %v, want %v (OK)", got, wantDiskOK)
+	}
+}
+
+func TestDaemonRetriesFailedWrite(t *testing.T) {
+	cfg := mustLoadConfig(t, "ULD_BAYS=A1", "ULD_NET_IF=eth0")
+	var fake leds.Fake
+	var logBuf bytes.Buffer
+	now := time.Date(2026, 12, 11, 14, 0, 0, 0, time.UTC)
+	deps := fakeHostDeps(t, &fake)
+	deps.now = func() time.Time { return now }
 	d := newDaemon(cfg, &fake, deps, newLogger(&logBuf, deps.now))
 	ctx := context.Background()
 
@@ -330,13 +432,155 @@ func TestDaemonRetriesFailedWrite(t *testing.T) {
 		t.Fatalf("writes = %d, want 0", fake.Writes())
 	}
 
-	// Once hardware recovers, next apply writes all LEDs even with forceAll=false.
+	// Once hardware recovers and backoff elapses, next apply writes all LEDs
+	// even with forceAll=false.
+	now = now.Add(time.Second)
 	fake.Err = nil
 	if err := d.apply(ctx, false); err != nil {
 		t.Fatalf("retry apply failed: %v", err)
 	}
 	if fake.Writes() != 3 {
 		t.Errorf("writes after retry = %d, want 3", fake.Writes())
+	}
+}
+
+type stubWriter struct {
+	fn func(ctx context.Context, led leds.LED, look rules.Look) error
+}
+
+func (s stubWriter) Write(ctx context.Context, led leds.LED, look rules.Look) error {
+	return s.fn(ctx, led, look)
+}
+
+func TestDaemonWriteErrorBackoff(t *testing.T) {
+	cfg := mustLoadConfig(t, "ULD_BAYS=A1", "ULD_NET_IF=eth0", "ULD_STATUS_MS=3000")
+	now := time.Date(2026, 12, 11, 14, 0, 0, 0, time.UTC)
+
+	attempts := make(map[leds.LED]int)
+	failPower := true
+	writer := stubWriter{fn: func(_ context.Context, led leds.LED, _ rules.Look) error {
+		attempts[led]++
+		if led == leds.Power && failPower {
+			return errors.New("i2c busy")
+		}
+		return nil
+	}}
+
+	var logBuf bytes.Buffer
+	deps := fakeHostDeps(t, writer)
+	deps.now = func() time.Time { return now }
+	d := newDaemon(cfg, writer, deps, newLogger(&logBuf, deps.now))
+	ctx := context.Background()
+
+	d.mergeStatus(d.collectStatus(ctx))
+
+	// First failure on power schedules next retry at +1s; other LEDs succeed.
+	if err := d.apply(ctx, true); err == nil {
+		t.Fatal("initial apply = nil, want power error")
+	}
+	if attempts[leds.Power] != 1 || attempts[leds.Netdev] != 1 || attempts[leds.Disk(1)] != 1 {
+		t.Fatalf("initial attempts = %v, want 1 each", attempts)
+	}
+
+	// Repeated ticks before +1s must not retry power.
+	for _, dt := range []time.Duration{125 * time.Millisecond, 500 * time.Millisecond, 999 * time.Millisecond} {
+		now = time.Date(2026, 12, 11, 14, 0, 0, 0, time.UTC).Add(dt)
+		if err := d.apply(ctx, false); err != nil {
+			t.Fatalf("apply at +%v returned unexpected error: %v", dt, err)
+		}
+		if attempts[leds.Power] != 1 {
+			t.Fatalf("power attempts at +%v = %d, want 1 (still in backoff)", dt, attempts[leds.Power])
+		}
+	}
+
+	// At +1s, retry runs and fails -> backoff doubles to 2s (+3s total).
+	now = time.Date(2026, 12, 11, 14, 0, 1, 0, time.UTC)
+	if err := d.apply(ctx, false); err == nil {
+		t.Fatal("apply at +1s = nil, want power error")
+	}
+	if attempts[leds.Power] != 2 {
+		t.Fatalf("power attempts at +1s = %d, want 2", attempts[leds.Power])
+	}
+
+	// Still backed off at +2s.
+	now = now.Add(time.Second)
+	_ = d.apply(ctx, false)
+	if attempts[leds.Power] != 2 {
+		t.Fatalf("power attempts at +2s = %d, want 2", attempts[leds.Power])
+	}
+
+	// At +3s (2s after +1s), retry runs and fails -> backoff capped at StatusInterval (3s -> +6s).
+	now = now.Add(time.Second)
+	if err := d.apply(ctx, false); err == nil {
+		t.Fatal("apply at +3s = nil, want power error")
+	}
+	if attempts[leds.Power] != 3 {
+		t.Fatalf("power attempts at +3s = %d, want 3", attempts[leds.Power])
+	}
+
+	// Still backed off at +5s.
+	now = now.Add(2 * time.Second)
+	_ = d.apply(ctx, false)
+	if attempts[leds.Power] != 3 {
+		t.Fatalf("power attempts at +5s = %d, want 3", attempts[leds.Power])
+	}
+
+	// At +6s, power recovers -> succeeds and resets backoff.
+	now = now.Add(time.Second)
+	failPower = false
+	if err := d.apply(ctx, false); err != nil {
+		t.Fatalf("apply at +6s failed: %v", err)
+	}
+	if attempts[leds.Power] != 4 {
+		t.Fatalf("power attempts at +6s = %d, want 4", attempts[leds.Power])
+	}
+
+	// Trigger a state change on power while writes fail again and verify
+	// backoff starts back at 1s (not 3s).
+	failPower = true
+	d.hasZpool = false // power state changes OK -> FAULT, requiring a write
+	if err := d.apply(ctx, false); err == nil {
+		t.Fatal("apply with failing power on state change = nil, want error")
+	}
+	if attempts[leds.Power] != 5 {
+		t.Fatalf("power attempts after new failure = %d, want 5", attempts[leds.Power])
+	}
+	now = now.Add(time.Second)
+	if err := d.apply(ctx, false); err == nil {
+		t.Fatal("apply 1s after reset failure = nil, want error")
+	}
+	if attempts[leds.Power] != 6 {
+		t.Fatalf("power attempts 1s after reset failure = %d, want 6 (backoff was reset)", attempts[leds.Power])
+	}
+}
+
+func TestDaemonApplyCancelDoesNotCancelInFlightWrite(t *testing.T) {
+	cfg := mustLoadConfig(t, "ULD_BAYS=A1", "ULD_NET_IF=eth0")
+	ctx, cancel := context.WithCancel(context.Background())
+
+	var written []leds.LED
+	var writeCtxErr error
+	writer := stubWriter{fn: func(wctx context.Context, led leds.LED, _ rules.Look) error {
+		written = append(written, led)
+		// Simulate SIGTERM arriving while the first LED write is in flight.
+		cancel()
+		writeCtxErr = wctx.Err()
+		return nil
+	}}
+
+	var logBuf bytes.Buffer
+	deps := fakeHostDeps(t, writer)
+	d := newDaemon(cfg, writer, deps, newLogger(&logBuf, deps.now))
+	d.mergeStatus(d.collectStatus(context.Background()))
+
+	if err := d.apply(ctx, true); err != nil {
+		t.Fatalf("apply returned error: %v", err)
+	}
+	if writeCtxErr != nil {
+		t.Errorf("in-flight Write received canceled context: %v", writeCtxErr)
+	}
+	if len(written) != 1 || written[0] != leds.Power {
+		t.Errorf("written LEDs = %v, want only [power] before stopping on cancel", written)
 	}
 }
 
@@ -352,6 +596,8 @@ func TestDaemonLoopNonOverlappingAndCleanShutdown(t *testing.T) {
 	var inFlight atomic.Int32
 	var maxInFlight atomic.Int32
 	var statusRuns atomic.Int32
+	twoRuns := make(chan struct{})
+	var closeTwoRuns sync.Once
 
 	deps := fakeHostDeps(t, &fake)
 	origRunner := deps.runner
@@ -365,33 +611,39 @@ func TestDaemonLoopNonOverlappingAndCleanShutdown(t *testing.T) {
 					break
 				}
 			}
-			statusRuns.Add(1)
 			// Hold longer than ULD_STATUS_MS so overlapping calls would happen if unguarded.
 			select {
 			case <-time.After(25 * time.Millisecond):
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
+			if statusRuns.Add(1) >= 2 {
+				closeTwoRuns.Do(func() { close(twoRuns) })
+			}
 		}
 		return origRunner(ctx, name, args...)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	d := newDaemon(cfg, &fake, deps, newLogger(&logBuf, deps.now))
 
-	done := make(chan error, 1)
+	done := make(chan struct{})
 	go func() {
-		done <- d.runLoop(ctx)
+		d.runLoop(ctx)
+		close(done)
 	}()
 
-	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-twoRuns:
+	case <-time.After(5 * time.Second):
+		cancel()
+		t.Fatal("timed out waiting for at least 2 status runs")
+	}
 	cancel()
 
 	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("runLoop returned error: %v", err)
-		}
+	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("runLoop did not exit cleanly after cancel")
 	}
@@ -405,5 +657,52 @@ func TestDaemonLoopNonOverlappingAndCleanShutdown(t *testing.T) {
 	// Shutdown must leave LEDs as they are (still lit, not turned off).
 	if got, ok := fake.Look(leds.Power); !ok || got == (rules.Look{}) {
 		t.Errorf("power look after shutdown = %v (ok=%v), want lit", got, ok)
+	}
+}
+
+func TestDaemonLoopCancelDuringStartupLogsNoErrors(t *testing.T) {
+	cfg := mustLoadConfig(t, "ULD_BAYS=A1", "ULD_NET_IF=eth0")
+	var fake leds.Fake
+	var logBuf bytes.Buffer
+	started := make(chan struct{})
+
+	deps := fakeHostDeps(t, &fake)
+	deps.runner = func(ctx context.Context, name string, _ ...string) ([]byte, error) {
+		if name == "lsblk" {
+			close(started)
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	d := newDaemon(cfg, &fake, deps, newLogger(&logBuf, deps.now))
+
+	done := make(chan struct{})
+	go func() {
+		d.runLoop(ctx)
+		close(done)
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		cancel()
+		t.Fatal("timed out waiting for initial status check to start")
+	}
+	cancel()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("runLoop did not exit cleanly after cancel")
+	}
+
+	if got := logBuf.String(); got != "" {
+		t.Errorf("canceled startup logged unexpectedly: %q", got)
+	}
+	if fake.Writes() != 0 {
+		t.Errorf("canceled startup writes = %d, want 0", fake.Writes())
 	}
 }

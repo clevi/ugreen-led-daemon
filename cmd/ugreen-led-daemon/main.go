@@ -24,9 +24,9 @@ import (
 const defaultLockPath = "/run/ugreen-led-daemon.lock"
 
 // version is set at build time with -ldflags "-X main.version=vX.Y.Z".
-// When it isn't, versionString falls back to the module version that
-// `go install` records, then to "dev".
-var version = ""
+// When it is empty, versionString falls back to the VCS or module
+// version Go records in build info, then to "dev".
+var version string
 
 // runtimeDeps holds the host interfaces the daemon talks to; tests swap them
 // for fakes so no test touches /proc, /sys, /dev/i2c-* or real commands.
@@ -105,22 +105,22 @@ func executableDir() (string, error) {
 // the exit status: 0 for success, 2 for bad arguments or settings, 1 for
 // anything else.
 func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer, deps runtimeDeps) int {
-	fs := flag.NewFlagSet("ugreen-led-daemon", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	flags := flag.NewFlagSet("ugreen-led-daemon", flag.ContinueOnError)
+	flags.SetOutput(stderr)
 
-	showVersion := fs.Bool("version", false, "print the version and exit")
-	configPath := fs.String("config", "", "read `KEY=value` settings from this file; environment variables win")
-	once := fs.Bool("once", false, "run one status check, set the LEDs, and exit")
-	dryRun := fs.Bool("dry-run", false, "print LED changes to stdout instead of writing to hardware")
-	if err := fs.Parse(args); err != nil {
+	showVersion := flags.Bool("version", false, "print the version and exit")
+	configPath := flags.String("config", "", "read KEY=value settings from `file`; environment variables win")
+	once := flags.Bool("once", false, "run one status check, set the LEDs, and exit")
+	dryRun := flags.Bool("dry-run", false, "print LED changes to stdout instead of writing to hardware")
+	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		return 2
 	}
-	if fs.NArg() > 0 {
-		fmt.Fprintf(stderr, "ugreen-led-daemon: unexpected arguments: %v\n", fs.Args())
-		fs.Usage()
+	if flags.NArg() > 0 {
+		fmt.Fprintf(stderr, "ugreen-led-daemon: unexpected arguments: %v\n", flags.Args())
+		flags.Usage()
 		return 2
 	}
 
@@ -172,10 +172,7 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer, 
 		}
 		return 0
 	}
-	if err := d.runLoop(ctx); err != nil {
-		fmt.Fprintf(stderr, "ugreen-led-daemon: %v\n", err)
-		return 1
-	}
+	d.runLoop(ctx)
 	return 0
 }
 
@@ -197,8 +194,7 @@ func printSettingsError(stderr io.Writer, err error) {
 }
 
 // versionString returns the version to print: the linker-set version if
-// there is one, else the main module's version from the build info, else
-// "dev".
+// there is one, else the VCS or module version Go records, else "dev".
 func versionString(linked string, readBuildInfo func() (*debug.BuildInfo, bool)) string {
 	if linked != "" {
 		return linked

@@ -53,6 +53,14 @@ func (l *logger) StateChange(led leds.LED, prev rules.State, hasPrev bool, next 
 	}
 }
 
+func (l *logger) logRepeated(key, msg string, count int) {
+	if count == 1 {
+		l.Info("%s: %s (repeated 1 time)", key, msg)
+		return
+	}
+	l.Info("%s: %s (repeated %d times)", key, msg, count)
+}
+
 // Error logs err under key the first time it occurs, then summarizes
 // identical repeats at most once per summary interval.
 func (l *logger) Error(key string, err error) {
@@ -69,7 +77,7 @@ func (l *logger) Error(key string, err error) {
 	}
 	if rec.msg != msg {
 		if rec.suppressed > 0 {
-			l.Info("%s: %s (repeated %d times)", key, rec.msg, rec.suppressed)
+			l.logRepeated(key, rec.msg, rec.suppressed)
 		}
 		l.Info("%s: %s", key, msg)
 		rec.msg = msg
@@ -79,7 +87,7 @@ func (l *logger) Error(key string, err error) {
 	}
 	rec.suppressed++
 	if now.Sub(rec.lastLogged) >= l.interval {
-		l.Info("%s: %s (repeated %d times)", key, rec.msg, rec.suppressed)
+		l.logRepeated(key, rec.msg, rec.suppressed)
 		rec.suppressed = 0
 		rec.lastLogged = now
 	}
@@ -92,7 +100,7 @@ func (l *logger) Clear(key string) {
 		return
 	}
 	if rec.suppressed > 0 {
-		l.Info("%s: %s (repeated %d times)", key, rec.msg, rec.suppressed)
+		l.logRepeated(key, rec.msg, rec.suppressed)
 	}
 	delete(l.active, key)
 }
@@ -108,7 +116,7 @@ func (l *logger) Flush() {
 	sort.Strings(keys)
 	for _, k := range keys {
 		rec := l.active[k]
-		l.Info("%s: %s (repeated %d times)", k, rec.msg, rec.suppressed)
+		l.logRepeated(k, rec.msg, rec.suppressed)
 		rec.suppressed = 0
 	}
 }

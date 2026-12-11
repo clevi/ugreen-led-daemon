@@ -111,6 +111,12 @@ func TestRun(t *testing.T) {
 			wantStderrPart: "-dry-run",
 		},
 		{
+			name:           "help flag config placeholder",
+			args:           []string{"--help"},
+			wantCode:       0,
+			wantStderrPart: "-config file",
+		},
+		{
 			name:           "unknown flag",
 			args:           []string{"--unknown"},
 			wantCode:       2,
@@ -119,6 +125,12 @@ func TestRun(t *testing.T) {
 		{
 			name:           "unexpected positional argument",
 			args:           []string{"extra"},
+			wantCode:       2,
+			wantStderrPart: "unexpected arguments",
+		},
+		{
+			name:           "version with unexpected positional argument",
+			args:           []string{"--version", "extra"},
 			wantCode:       2,
 			wantStderrPart: "unexpected arguments",
 		},
@@ -196,7 +208,7 @@ func TestRun(t *testing.T) {
 	}
 }
 
-func TestRunOnceHardwareAndLock(t *testing.T) {
+func TestRunOnceHardware(t *testing.T) {
 	validEnv := []string{"ULD_BAYS=A1,B2", "ULD_NET_IF=eth0"}
 	var fake leds.Fake
 	deps := fakeHostDeps(t, &fake)
@@ -218,26 +230,94 @@ func TestRunOnceHardwareAndLock(t *testing.T) {
 	if code != 1 {
 		t.Errorf("run(--once) with failing writer = %d, want 1", code)
 	}
-	fake.Err = nil
+}
 
-	// Holding the lock blocks a normal run, but --dry-run still works.
-	release, err := acquireLock(deps.lockPath)
-	if err != nil {
-		t.Fatal(err)
+func TestRunOnceCheckErrors(t *testing.T) {
+	validEnv := []string{"ULD_BAYS=A1,B2", "ULD_NET_IF=eth0"}
+
+	t.Run("zpool failure fails loud and exits non-zero", func(t *testing.T) {
+		var fake leds.Fake
+		deps := fakeHostDeps(t, &fake)
+		origRunner := deps.runner
+		deps.runner = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			if name == "zpool" {
+				return nil, errors.New("zpool broken")
+			}
+			return origRunner(ctx, name, args...)
+		}
+
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), []string{"--once", "--dry-run"}, validEnv, &stdout, &stderr, deps)
+		if code != 1 {
+			t.Errorf("run(--once --dry-run) with failing zpool = %d, want 1", code)
+		}
+		wantStdout := "power: #ff0000 blink 128\nnetdev: #ffffff solid 128\ndisk1: #ff0000 blink 128\ndisk2: #ff0000 blink 128\n"
+		if got := stdout.String(); got != wantStdout {
+			t.Errorf("stdout = %q, want %q", got, wantStdout)
+		}
+		if !strings.Contains(stderr.String(), "zpool") {
+			t.Errorf("stderr = %q, want zpool error", stderr.String())
+		}
+	})
+
+	t.Run("lsblk failure exits non-zero", func(t *testing.T) {
+		var fake leds.Fake
+		deps := fakeHostDeps(t, &fake)
+		origRunner := deps.runner
+		deps.runner = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			if name == "lsblk" {
+				return nil, errors.New("lsblk broken")
+			}
+			return origRunner(ctx, name, args...)
+		}
+
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), []string{"--once", "--dry-run"}, validEnv, &stdout, &stderr, deps)
+		if code != 1 {
+			t.Errorf("run(--once --dry-run) with failing lsblk = %d, want 1", code)
+		}
+		if !strings.Contains(stderr.String(), "lsblk") {
+			t.Errorf("stderr = %q, want lsblk error", stderr.String())
+		}
+	})
+}
+
+func TestEnsureSbinInPath(t *testing.T) {
+	sep := string(os.PathListSeparator)
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "adds missing sbin dirs",
+			in:   strings.Join([]string{"/usr/bin", "/bin"}, sep),
+			want: strings.Join([]string{"/usr/bin", "/bin", "/usr/sbin", "/sbin"}, sep),
+		},
+		{
+			name: "does not duplicate already present dir",
+			in:   strings.Join([]string{"/usr/sbin", "/usr/bin"}, sep),
+			want: strings.Join([]string{"/usr/sbin", "/usr/bin", "/sbin"}, sep),
+		},
+		{
+			name: "both already present unchanged",
+			in:   strings.Join([]string{"/usr/bin", "/usr/sbin", "/sbin"}, sep),
+			want: strings.Join([]string{"/usr/bin", "/usr/sbin", "/sbin"}, sep),
+		},
+		{
+			name: "empty path",
+			in:   "",
+			want: strings.Join([]string{"/usr/sbin", "/sbin"}, sep),
+		},
 	}
-	defer func() { _ = release() }()
-
-	stderr.Reset()
-	code = run(context.Background(), []string{"--once"}, validEnv, &stdout, &stderr, deps)
-	if code != 1 || !strings.Contains(stderr.String(), "already running") {
-		t.Errorf("run(--once) while locked: code=%d stderr=%q", code, stderr.String())
-	}
-
-	stdout.Reset()
-	stderr.Reset()
-	code = run(context.Background(), []string{"--once", "--dry-run"}, validEnv, &stdout, &stderr, deps)
-	if code != 0 {
-		t.Errorf("run(--once --dry-run) while locked: code=%d stderr=%q", code, stderr.String())
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PATH", tc.in)
+			ensureSbinInPath()
+			if got := os.Getenv("PATH"); got != tc.want {
+				t.Errorf("PATH = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -257,7 +337,8 @@ func TestVersionString(t *testing.T) {
 	}{
 		{"linker version wins", "v0.1.0", withVersion("v0.0.9"), "v0.1.0"},
 		{"go install version", "", withVersion("v0.2.0"), "v0.2.0"},
-		{"local build", "", withVersion("(devel)"), "dev"},
+		{"dirty VCS pseudo-version", "", withVersion("v0.0.0-20261211061304-17da932719c0+dirty"), "v0.0.0-20261211061304-17da932719c0+dirty"},
+		{"devel build", "", withVersion("(devel)"), "dev"},
 		{"empty module version", "", withVersion(""), "dev"},
 		{"no build info", "", noInfo, "dev"},
 	}

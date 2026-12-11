@@ -3,6 +3,7 @@ package sources
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -34,9 +35,13 @@ func ParseLsblk(data []byte) (Drives, error) {
 	if err := json.Unmarshal(data, &out); err != nil {
 		return Drives{}, fmt.Errorf("parsing lsblk output: %w", err)
 	}
+	if out.BlockDevices == nil {
+		return Drives{}, errors.New("parsing lsblk output: missing blockdevices")
+	}
 
 	parent := make(map[string]string)
 	disks := make(map[string]bool)
+	dupSerial := make(map[string]bool)
 	d := Drives{BySerial: make(map[string]string), DiskOf: make(map[string]string)}
 	for _, dev := range out.BlockDevices {
 		if dev.PKName != nil && *dev.PKName != "" {
@@ -48,7 +53,12 @@ func ParseLsblk(data []byte) (Drives, error) {
 		disks[dev.Name] = true
 		if dev.Serial != nil {
 			if serial := strings.TrimSpace(*dev.Serial); serial != "" {
-				d.BySerial[serial] = dev.Name
+				if prev, exists := d.BySerial[serial]; exists && prev != dev.Name {
+					delete(d.BySerial, serial)
+					dupSerial[serial] = true
+				} else if !dupSerial[serial] {
+					d.BySerial[serial] = dev.Name
+				}
 			}
 		}
 	}
