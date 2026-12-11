@@ -111,6 +111,12 @@ func TestRun(t *testing.T) {
 			wantStderrPart: "-dry-run",
 		},
 		{
+			name:           "help mentions the status command",
+			args:           []string{"--help"},
+			wantCode:       0,
+			wantStderrPart: "ugreen-led-daemon status [--config FILE]",
+		},
+		{
 			name:           "help flag config placeholder",
 			args:           []string{"--help"},
 			wantCode:       0,

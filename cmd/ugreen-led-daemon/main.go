@@ -37,6 +37,12 @@ type runtimeDeps struct {
 	lockPath string
 	now      func() time.Time
 	newCLI   func(ctx context.Context, cfg config.Settings) (leds.Writer, error)
+
+	// Used only by the status command.
+	hostname   func() (string, error)
+	executable func() (string, error)
+	euid       func() int
+	stdoutTTY  bool
 }
 
 func defaultDeps() runtimeDeps {
@@ -47,6 +53,11 @@ func defaultDeps() runtimeDeps {
 		lockPath: defaultLockPath,
 		now:      time.Now,
 		newCLI:   realCLIWriter,
+
+		hostname:   os.Hostname,
+		executable: os.Executable,
+		euid:       os.Geteuid,
+		stdoutTTY:  isTerminal(os.Stdout),
 	}
 }
 
@@ -89,12 +100,32 @@ func realCLIWriter(ctx context.Context, cfg config.Settings) (leds.Writer, error
 	return leds.OpenI2C(cfg.Blink, cfg.Breath)
 }
 
-// run runs the daemon with the given arguments and environment, and returns
-// the exit status: 0 for success, 2 for bad arguments or settings, 1 for
-// anything else.
+// usage is the daemon's help text, before its flags.
+const usage = `Usage: ugreen-led-daemon [flags]
+       ugreen-led-daemon status [--config FILE]
+
+Drives the front-panel LEDs from disk and network activity, ZFS health and
+drive temperature. "ugreen-led-daemon status" prints what every LED shows
+and why; see "ugreen-led-daemon status --help".
+
+Flags:
+`
+
+// run runs the daemon, or the status command when args start with
+// "status", with the given arguments and environment, and returns the exit
+// status: 0 for success, 2 for bad arguments or settings, 1 for anything
+// else.
 func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer, deps runtimeDeps) int {
+	if len(args) > 0 && args[0] == "status" {
+		return runStatus(ctx, args[1:], environ, stdout, stderr, deps)
+	}
+
 	flags := flag.NewFlagSet("ugreen-led-daemon", flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	flags.Usage = func() {
+		fmt.Fprint(stderr, usage)
+		flags.PrintDefaults()
+	}
 
 	showVersion := flags.Bool("version", false, "print the version and exit")
 	configPath := flags.String("config", "", "read KEY=value settings from `file`; environment variables win")

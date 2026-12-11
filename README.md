@@ -10,6 +10,9 @@ with the same LED controller (up to 8 bays) should work, but are untested.
 ## Usage
 
 ```sh
+# See what every LED shows right now, and why
+sudo ugreen-led-daemon status
+
 # Check settings and print what every LED would show without touching hardware
 ugreen-led-daemon --config /mnt/hdd/tools/ugreen-led-daemon.env --once --dry-run
 
@@ -28,6 +31,46 @@ systemd-run --unit=ugreen-led-daemon \
 | `--version` | Print the version and exit |
 
 See [DESIGN.md](./DESIGN.md) for architecture and deployment details.
+
+### Checking the LEDs
+
+`ugreen-led-daemon status` checks drive health, temperatures, pools and links
+once, then prints what every LED shows and why:
+
+```text
+UGREEN LEDs on nas1  18:52:03  ugreen-led-daemon v0.1.0
+● Daemon: running (pid 82402)
+
+  ●  power   SCRUB  white breath  hdd ONLINE, scrubbing
+  ●  netdev  UP     white solid   enp4s0 up
+  ●  disk1   OK     green solid   ZR5A1B2C · sda · ONLINE · 34°C
+  ●  disk2   WARM   yellow solid  ZR5A1B2D · sdb · ONLINE · 47°C (warm from 45°C)
+  ○  disk3   EMPTY  off           no drive set in ULD_BAYS
+  ●  disk4   FAULT  red blink     ZR5A1B2F · not found
+
+✗ Needs attention: disk4 FAULT  (also: power SCRUB, disk2 WARM)
+Settings: /mnt/hdd/tools/ugreen-led-daemon.env
+```
+
+In a terminal, each dot is drawn in its LED's color and blinks if the LED
+does, and each state is colored by its [level](#levels).
+
+- **Safe to run anytime:** it never writes to the LEDs and doesn't need the
+  daemon stopped.
+- **Run it as root** (`sudo`) so it can read drive temperatures. Without root,
+  it says so and shows the temperatures as unknown.
+- **Settings:** like the daemon, it reads the environment and
+  `--config FILE`. Without `--config`, it reads `ugreen-led-daemon.env` from
+  the binary's own folder (following symlinks), so with the binary and its
+  env file side by side, `ugreen-led-daemon status` needs no flags.
+- **Daemon:** it says whether a daemon holds the lock file, and warns when
+  none does, since the LEDs then may not show what it reports.
+- **No activity:** it shows each LED's state without disk or network
+  activity on top.
+- **Plain output:** no colors when the output isn't a terminal, when
+  `NO_COLOR` is set, when `TERM=dumb`, or with `--no-color`.
+- **Exit status:** 0 when it printed the report (whatever the LEDs show), 2
+  for bad arguments or settings.
 
 ## What the LEDs show
 

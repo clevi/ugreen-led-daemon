@@ -244,10 +244,36 @@ loop's step of the build plan.
 | `--once` | Run one status check, set the LEDs, and exit (no activity) |
 | `--dry-run` | Never write to the LEDs. Runs as usual, but prints a line whenever an LED's look would change. With `--once`, prints every LED's look once and exits. |
 | `--version` | Print the version and exit |
+| `status` | Print what every LED shows and why, then exit (see below) |
 
 `--once --dry-run` is the quickest way to check settings on a new machine.
 `--dry-run` on its own lets you watch states and activity change live without
 touching the LEDs.
+
+`ugreen-led-daemon status` is for people, not for the service: a one-off
+report of every LED's state and the reason for it (README,
+[Checking the LEDs](./README.md#checking-the-leds)).
+
+- **Same rules:** it runs the daemon's own status check and state selection,
+  then prints instead of writing. It takes no lock and opens no I²C bus, so
+  it can run next to a live daemon.
+- **Settings:** the environment and `--config FILE`, as for the daemon. With
+  no `--config`, it reads `ugreen-led-daemon.env` from the binary's folder
+  (symlinks resolved). Only `status` does this: the service gets its settings
+  from systemd's `EnvironmentFile`, and nothing it doesn't name.
+- **Is the daemon running?** It tries a shared, non-blocking `flock` on the
+  lock file and releases it at once. If that fails, a daemon holds the lock,
+  and the pid comes from the file. It never creates the lock file.
+- **Problems it can't check,** such as a failed `smartctl`, are listed under
+  the table and don't change the exit status. A missing `ULD_NET_IF`
+  interface is reported, not fatal, so status still shows everything else.
+- **Output:** plain text with ANSI colors only on a terminal. The dot uses
+  the LED's own 24-bit color, with ANSI blink for `blink`.
+- **No subcommand library:** with one subcommand, `run` dispatches on the
+  first argument and `status` has its own `flag.FlagSet`. This keeps the
+  module free of dependencies. If more subcommands come, switch to
+  [`github.com/google/subcommands`](https://pkg.go.dev/github.com/google/subcommands),
+  which Google's Go best practices recommend.
 
 Flag names use hyphens (`--dry-run`) following standard Unix CLI style, as a
 deliberate exception to Google's Go best-practices `snake_case` flag rule.
@@ -257,7 +283,8 @@ deliberate exception to Google's Go best-practices `snake_case` flag rule.
 - **Go,** one static binary (`CGO_ENABLED=0`) for `linux/amd64`, following
   [Google's Go style guide](https://google.github.io/styleguide/go/).
 - **Layout:**
-  - `cmd/ugreen-led-daemon/`: flags, startup, signal handling.
+  - `cmd/ugreen-led-daemon/`: flags, startup, signal handling, and the
+    `status` command.
   - `internal/config/`: settings, defaults and validation.
   - `internal/rules/`: states, priorities, levels and looks (pure functions).
   - `internal/sources/`: lsblk, zpool, smartctl, `/proc` and `/sys` readers.
