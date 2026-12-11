@@ -25,17 +25,18 @@ type Temp struct {
 	Celsius float64
 }
 
-// asleepMessage is what smartctl says when --nocheck skips a drive, such
-// as "Device is in STANDBY mode, exit(2)".
-var asleepMessage = regexp.MustCompile(`^Device is in [A-Z ()]+ mode`)
+// asleepMessage is what smartctl says when --nocheck skips a drive in
+// standby, such as "Device is in STANDBY mode, exit(2)" or "Device is in
+// STANDBY_Z mode, exit(2)". smartctl prints "Device is in SLEEP mode" when
+// CHECK POWER MODE fails, so SLEEP is intentionally not matched here.
+var asleepMessage = regexp.MustCompile(`^Device is in STANDBY[A-Z0-9_ ()]* mode`)
 
 // ParseSmartctl parses the output of smartctl with SmartctlArgs.
 func ParseSmartctl(data []byte) (Temp, error) {
 	var out struct {
 		Smartctl struct {
 			Messages []struct {
-				String   string `json:"string"`
-				Severity string `json:"severity"`
+				String string `json:"string"`
 			} `json:"messages"`
 		} `json:"smartctl"`
 		Temperature *struct {
@@ -66,6 +67,9 @@ func ParseSmartctl(data []byte) (Temp, error) {
 // it only matters when the output has no temperature.
 func ReadTemp(ctx context.Context, run Runner, disk string) (Temp, error) {
 	out, runErr := run(ctx, "smartctl", SmartctlArgs(disk)...)
+	if len(out) == 0 && runErr != nil {
+		return Temp{}, fmt.Errorf("running smartctl on %s: %w", disk, runErr)
+	}
 	t, err := ParseSmartctl(out)
 	if err != nil && runErr != nil {
 		return Temp{}, fmt.Errorf("running smartctl on %s: %w (%v)", disk, runErr, err)

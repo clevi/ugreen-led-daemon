@@ -14,9 +14,9 @@ import (
 )
 
 // version is set at build time with -ldflags "-X main.version=vX.Y.Z".
-// When it isn't, versionString falls back to the module version that
-// `go install` records, then to "dev".
-var version = ""
+// When it is empty, versionString falls back to the VCS or module
+// version Go records in build info, then to "dev".
+var version string
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Environ(), os.Stdout, os.Stderr))
@@ -30,7 +30,7 @@ func run(args, environ []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 
 	showVersion := fs.Bool("version", false, "print the version and exit")
-	configPath := fs.String("config", "", "read `KEY=value` settings from this file; environment variables win")
+	configPath := fs.String("config", "", "read KEY=value settings from `file`; environment variables win")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -61,8 +61,7 @@ func run(args, environ []string, stdout, stderr io.Writer) int {
 }
 
 // versionString returns the version to print: the linker-set version if
-// there is one, else the main module's version from the build info, else
-// "dev".
+// there is one, else the VCS or module version Go records, else "dev".
 func versionString(linked string, readBuildInfo func() (*debug.BuildInfo, bool)) string {
 	if linked != "" {
 		return linked
