@@ -52,6 +52,12 @@ func TestRun(t *testing.T) {
 			wantStderrPart: "-version",
 		},
 		{
+			name:           "help flag config placeholder",
+			args:           []string{"--help"},
+			wantCode:       0,
+			wantStderrPart: "-config file",
+		},
+		{
 			name:           "unknown flag",
 			args:           []string{"--unknown"},
 			wantCode:       2,

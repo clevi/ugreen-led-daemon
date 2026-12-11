@@ -30,7 +30,7 @@ func run(args, environ []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 
 	showVersion := fs.Bool("version", false, "print the version and exit")
-	configPath := fs.String("config", "", "read `KEY=value` settings from this file; environment variables win")
+	configPath := fs.String("config", "", "read KEY=value settings from `file`; environment variables win")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0

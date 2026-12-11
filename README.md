@@ -73,7 +73,7 @@ settings stop the daemon at startup with a message saying what's allowed.
 | --- | --- | --- |
 | `ULD_BAYS` | required | Drive serial numbers in bay order, comma-separated, 1 to 8. An empty entry is an empty bay: `A1B2,C3D4,,E5F6`. |
 | `ULD_NET_IF` | required | Network interfaces, comma-separated: `enp4s0,enp9s0` |
-| `ULD_CLI` | unset | Path to `ugreen_leds_cli`. Unset downloads the pinned release next to the daemon. |
+| `ULD_CLI` | unset | Absolute path to `ugreen_leds_cli`. Unset downloads the pinned release next to the daemon. |
 
 ### Temperature
 

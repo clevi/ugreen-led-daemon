@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -82,13 +83,15 @@ type setting struct {
 	apply func(s *Settings, value string) error
 }
 
-// settings lists every setting in the order they are applied. TEMP_UNIT
-// comes before the thresholds, whose defaults depend on it.
+// settings lists every setting, in the order they are applied.
 func settings() []setting {
 	list := []setting{
 		{"BAYS", "", applyBays},
 		{"NET_IF", "", applyNetIfs},
 		{"CLI", "", func(s *Settings, v string) error {
+			if !filepath.IsAbs(v) {
+				return errors.New("want an absolute path")
+			}
 			s.CLI = v
 			return nil
 		}},
@@ -177,12 +180,10 @@ func settings() []setting {
 		}},
 		setting{"NIGHT_START", "", func(s *Settings, v string) (err error) {
 			s.Night.Start, err = parseClock(v)
-			s.Night.hasStart = err == nil
 			return err
 		}},
 		setting{"NIGHT_END", "", func(s *Settings, v string) (err error) {
 			s.Night.End, err = parseClock(v)
-			s.Night.hasEnd = err == nil
 			return err
 		}},
 		setting{"NIGHT_BRIGHTNESS", "16", func(s *Settings, v string) (err error) {
@@ -232,7 +233,7 @@ func Parse(environ []string, name string, file []byte) (Settings, error) {
 		known[n] = true
 	}
 
-	values, errs := parseFile(name, file, known)
+	values, failed, errs := parseFile(name, file, known)
 	for _, kv := range environ {
 		key, value, _ := strings.Cut(kv, "=")
 		if !strings.HasPrefix(key, Prefix) {
@@ -242,10 +243,11 @@ func Parse(environ []string, name string, file []byte) (Settings, error) {
 			errs = append(errs, fmt.Errorf("environment: unknown setting %s", key))
 			continue
 		}
+		if value == "" {
+			continue
+		}
+		delete(failed, key)
 		values[key] = value
-	}
-	if len(errs) > 0 {
-		return Settings{}, errors.Join(errs...)
 	}
 
 	s := Settings{Styles: make(map[rules.State]rules.Style)}
@@ -262,21 +264,23 @@ func Parse(environ []string, name string, file []byte) (Settings, error) {
 		}
 		if err := st.apply(&s, v); err != nil {
 			errs = append(errs, fmt.Errorf("%s=%q: %w", st.name, v, err))
+			failed[st.name] = true
 		}
 	}
+	errs = append(errs, checkSettings(&s, values, failed)...)
 	if len(errs) > 0 {
 		return Settings{}, errors.Join(errs...)
-	}
-	if err := s.check(values); err != nil {
-		return Settings{}, err
 	}
 	return s, nil
 }
 
 // parseFile parses KEY=value lines. Blank lines and lines starting with #
-// are skipped. Values aren't unquoted.
-func parseFile(name string, file []byte, known map[string]bool) (map[string]string, []error) {
+// are skipped. Quoted values are rejected so the file behaves the same as
+// a systemd EnvironmentFile.
+func parseFile(name string, file []byte, known map[string]bool) (map[string]string, map[string]bool, []error) {
 	values := make(map[string]string)
+	failed := make(map[string]bool)
+	seen := make(map[string]bool)
 	var errs []error
 	sc := bufio.NewScanner(bytes.NewReader(file))
 	for n := 1; sc.Scan(); n++ {
@@ -287,51 +291,71 @@ func parseFile(name string, file []byte, known map[string]bool) (map[string]stri
 		key, value, ok := strings.Cut(line, "=")
 		key, value = strings.TrimSpace(key), strings.TrimSpace(value)
 		switch {
-		case !ok:
+		case !ok || key == "":
 			errs = append(errs, fmt.Errorf("%s:%d: want KEY=value", name, n))
 		case !known[key]:
 			errs = append(errs, fmt.Errorf("%s:%d: unknown setting %s", name, n, key))
-		default:
-			if _, dup := values[key]; dup {
+		case isQuoted(value):
+			if seen[key] {
 				errs = append(errs, fmt.Errorf("%s:%d: %s is set twice", name, n, key))
 			}
+			seen[key] = true
+			failed[key] = true
+			errs = append(errs, fmt.Errorf("%s:%d: %s: values aren't quoted", name, n, key))
+		default:
+			if seen[key] {
+				errs = append(errs, fmt.Errorf("%s:%d: %s is set twice", name, n, key))
+			}
+			seen[key] = true
+			delete(failed, key)
 			values[key] = value
 		}
 	}
 	if err := sc.Err(); err != nil {
 		errs = append(errs, fmt.Errorf("%s: %w", name, err))
 	}
-	return values, errs
+	return values, failed, errs
 }
 
-// check applies the rules that involve more than one setting, and the
-// defaults that depend on another setting.
-func (s *Settings) check(values map[string]string) error {
+func isQuoted(v string) bool {
+	return len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\''))
+}
+
+// checkSettings applies the rules that involve more than one setting, and
+// the defaults that depend on another setting. Checks whose inputs failed
+// to parse are skipped so they don't add noise.
+func checkSettings(s *Settings, values map[string]string, failed map[string]bool) []error {
 	var errs []error
-	if s.Bays == nil {
+	if s.Bays == nil && !failed[Prefix+"BAYS"] {
 		errs = append(errs, errors.New(Prefix+"BAYS is required: drive serial numbers in bay order, comma-separated"))
 	}
-	if s.NetIfs == nil {
+	if s.NetIfs == nil && !failed[Prefix+"NET_IF"] {
 		errs = append(errs, errors.New(Prefix+"NET_IF is required: network interfaces, comma-separated"))
 	}
 
-	if values[Prefix+"TEMP_WARM"] == "" {
-		s.TempWarm = defaultTemp(s.TempUnit, 45)
-	}
-	if values[Prefix+"TEMP_HOT"] == "" {
-		s.TempHot = defaultTemp(s.TempUnit, 50)
-	}
-	if s.TempWarm >= s.TempHot {
-		errs = append(errs, fmt.Errorf("%sTEMP_WARM (%d) must be below %sTEMP_HOT (%d)", Prefix, s.TempWarm, Prefix, s.TempHot))
+	if !failed[Prefix+"TEMP_UNIT"] && !failed[Prefix+"TEMP_WARM"] && !failed[Prefix+"TEMP_HOT"] {
+		if values[Prefix+"TEMP_WARM"] == "" {
+			s.TempWarm = defaultTemp(s.TempUnit, 45)
+		}
+		if values[Prefix+"TEMP_HOT"] == "" {
+			s.TempHot = defaultTemp(s.TempUnit, 50)
+		}
+		if s.TempWarm >= s.TempHot {
+			errs = append(errs, fmt.Errorf("%sTEMP_WARM (%d) must be below %sTEMP_HOT (%d)", Prefix, s.TempWarm, Prefix, s.TempHot))
+		}
 	}
 
-	if s.Night.hasStart != s.Night.hasEnd {
-		errs = append(errs, fmt.Errorf("%sNIGHT_START and %sNIGHT_END must both be set, or neither", Prefix, Prefix))
-	} else if s.Night.hasStart && s.Night.Start == s.Night.End {
-		errs = append(errs, fmt.Errorf("%sNIGHT_START and %sNIGHT_END must be different", Prefix, Prefix))
+	if !failed[Prefix+"NIGHT_START"] && !failed[Prefix+"NIGHT_END"] {
+		hasStart := values[Prefix+"NIGHT_START"] != ""
+		hasEnd := values[Prefix+"NIGHT_END"] != ""
+		if hasStart != hasEnd {
+			errs = append(errs, fmt.Errorf("%sNIGHT_START and %sNIGHT_END must both be set, or neither", Prefix, Prefix))
+		} else if hasStart && s.Night.Start == s.Night.End {
+			errs = append(errs, fmt.Errorf("%sNIGHT_START and %sNIGHT_END must be different", Prefix, Prefix))
+		}
+		s.Night.Enabled = hasStart && hasEnd && s.Night.Start != s.Night.End
 	}
-	s.Night.Enabled = s.Night.hasStart && s.Night.hasEnd && s.Night.Start != s.Night.End
-	return errors.Join(errs...)
+	return errs
 }
 
 // defaultTemp returns a default threshold, given in °C, in unit.
@@ -367,6 +391,9 @@ func applyNetIfs(s *Settings, v string) error {
 	for _, name := range ifs {
 		if name == "" {
 			return errors.New("empty interface name")
+		}
+		if name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+			return fmt.Errorf("invalid interface name %q", name)
 		}
 		if seen[name] {
 			return fmt.Errorf("interface %s is listed twice", name)
