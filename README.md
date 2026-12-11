@@ -92,7 +92,7 @@ settings stop the daemon at startup with a message saying what's allowed.
 | --- | --- | --- |
 | `ULD_BAYS` | required | Drive serial numbers in bay order, comma-separated, 1 to 8. An empty entry is an empty bay: `A1B2,C3D4,,E5F6`. |
 | `ULD_NET_IF` | required | Network interfaces, comma-separated: `enp4s0,enp9s0` |
-| `ULD_CLI` | unset | Absolute path to `ugreen_leds_cli`. Unset downloads the pinned release next to the daemon. |
+| `ULD_CLI` | unset | Optional absolute path to `ugreen_leds_cli`. Unset writes directly over I²C. |
 
 ### Temperature
 
@@ -131,15 +131,17 @@ Activity has its own pair per LED group:
 
 ### Brightness and timing
 
-All times are whole milliseconds, from 1 to 86400000 (one day).
+All times are whole milliseconds, from 1 to 86400000 (one day). For
+`ULD_BLINK_MS` and `ULD_BREATH_MS`, `on + off` must be at most 65535 ms
+(the controller's 16-bit timer limit).
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `ULD_BRIGHTNESS` | `128` | 0 to 255, for every LED |
 | `ULD_ACTIVITY_MS` | `125` | How often disk and network counters are read |
 | `ULD_STATUS_MS` | `60000` | How often ZFS health and drive temperatures are checked |
-| `ULD_BLINK_MS` | `500,500` | On and off times for `blink`, including activity blinking |
-| `ULD_BREATH_MS` | `2000,2000` | Fade-in and fade-out times for `breath` |
+| `ULD_BLINK_MS` | `500,500` | On and off times for `blink`, including activity blinking (`on + off <= 65535`) |
+| `ULD_BREATH_MS` | `2000,2000` | Fade-in and fade-out times for `breath` (`on + off <= 65535`) |
 
 ### Night mode
 
@@ -155,10 +157,10 @@ panel dark at night unless a drive fails, a link goes down or a pool degrades.
 
 ## Credits
 
-The LED controller protocol and the `ugreen_leds_cli` tool come from
+The LED controller protocol and the optional `ugreen_leds_cli` tool come from
 [miskcoo/ugreen_leds_controller](https://github.com/miskcoo/ugreen_leds_controller)
-(MIT). This daemon downloads a pinned release of that tool; it doesn't include
-its code.
+(MIT). By default this daemon speaks the controller's SMBus block protocol
+directly over `/dev/i2c-*` with no external binary.
 
 ## License
 

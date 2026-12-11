@@ -108,9 +108,9 @@ causes a write.
 ### Activity effects
 
 - **`blink`:** when activity starts, the LED is set to the controller's
-  hardware blink (`ULD_BLINK_MS`); when it stops, back to the state's look.
-  The daemon writes only on those transitions. A busy drive blinks at a
-  steady rhythm however much I/O there is.
+  hardware blink (`ULD_BLINK_MS`), and stays active for a 1-second hold window
+  after the last I/O so bursty ZFS or network traffic blinks steadily instead
+  of restarting the cycle every tick. The daemon writes only on transitions.
 - **`flicker`:** while there's I/O, the LED goes dark and lit on alternate
   activity ticks, starting dark, so even one tick of I/O shows as a short
   dark flash. When the I/O stops it goes back to the state's look. Like a
@@ -124,14 +124,19 @@ causes a write.
 All writes go through one small interface (set color, effect, brightness on a
 named LED), so the transport can change without touching the rules.
 
-**v1: `ugreen_leds_cli`.** The daemon runs upstream's
-[`ugreen_leds_cli`](https://github.com/miskcoo/ugreen_leds_controller), pinned
-to a release and checked by sha256. On first run it downloads the pinned
-binary next to itself unless `ULD_CLI` points at one. It sets
-`UGREEN_LEDS_WRITE_PROTOCOL=smbus-block`, which the DXP4800 GT needs, and
-loads `i2c-dev` if it isn't loaded.
+**Default: direct I²C.** The daemon loads `i2c-dev` if needed, inspects
+`/sys/class/i2c-dev` once at startup, and checks each bus's `I2C_FUNCS` mask
+before probing `0x3a` so incapable buses (such as AMD PIIX4 ports that reject
+I²C block reads) are never sent unsupported transactions. Once the controller
+responds with a valid checksummed status frame, the daemon keeps that single
+`/dev/i2c-N` descriptor open and writes 11-byte `smbus-block` frames directly
+from Go with zero subprocesses.
 
-Pinned release and how each look maps to CLI flags:
+**Optional fallback: `ULD_CLI`.** Setting `ULD_CLI` to an absolute path uses an
+external [`ugreen_leds_cli`](https://github.com/miskcoo/ugreen_leds_controller)
+binary with `UGREEN_LEDS_WRITE_PROTOCOL=smbus-block` instead of direct I²C.
+
+Reference upstream release and CLI flag mapping:
 
 | | |
 | --- | --- |
@@ -147,12 +152,6 @@ Pinned release and how each look maps to CLI flags:
 Brightness must be set on every write: the GT leaves its LEDs at brightness 0
 after its startup pattern. At startup the daemon writes every configured LED
 once, so the panel matches its state even if something else changed it.
-
-**Later: direct I²C.** The controller is at address `0x3a` on the SMBus
-adapter, and each LED is set by a 12-byte write with a checksum (documented
-upstream). Writing that from Go with the device kept open removes the
-per-write process start, which is what makes `flicker` cheap. It would sit
-behind the same interface and be selected by a setting.
 
 The daemon assumes it owns the LEDs. Don't run the upstream kernel module or
 another LED script at the same time.
