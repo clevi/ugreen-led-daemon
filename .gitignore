@@ -1,0 +1,8 @@
+# Built binaries
+/ugreen-led-daemon
+/ugreen-led-daemon.exe
+
+# Test and coverage artifacts
+/*.test
+/*.out
+/coverage.*
