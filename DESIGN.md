@@ -85,8 +85,9 @@ Details:
 - **Temperatures are compared in the unit of `ULD_TEMP_UNIT`.** `smartctl`
   reports Celsius; the daemon converts before comparing.
 - **A failed check keeps the last known state** for that input and logs the
-  error, rather than flipping LEDs to a guess. The exception is a configured
-  drive that disappears, which is `FAULT` by definition.
+  error, rather than flipping LEDs to a guess. If `zpool` has never succeeded
+  yet, power and present bays report `FAULT` rather than guessing `OK` or
+  `UNUSED`. A configured drive that disappears is `FAULT` by definition.
 
 ## Computing a look
 
@@ -144,8 +145,8 @@ Pinned release and how each look maps to CLI flags:
 | `breath` | the same, plus `-breath T_ON T_OFF` (from `ULD_BREATH_MS`) |
 
 Brightness must be set on every write: the GT leaves its LEDs at brightness 0
-after its startup pattern. At startup the daemon writes every LED once, so
-the panel matches its state even if something else changed it.
+after its startup pattern. At startup the daemon writes every configured LED
+once, so the panel matches its state even if something else changed it.
 
 **Later: direct I²C.** The controller is at address `0x3a` on the SMBus
 adapter, and each LED is set by a 12-byte write with a checksum (documented
@@ -172,7 +173,7 @@ by systemd, that exists only in memory and is recreated at every boot.
 
   ```sh
   systemd-run --unit=ugreen-led-daemon \
-    -p Restart=always -p RestartSec=5 \
+    -p Restart=always -p RestartSec=5 -p RestartPreventExitStatus=2 \
     -p EnvironmentFile=/mnt/<pool>/tools/ugreen-led-daemon.env \
     /mnt/<pool>/tools/ugreen-led-daemon
   ```

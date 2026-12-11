@@ -73,10 +73,12 @@ type daemon struct {
 	diskBusyTicks []int
 	netBusyTicks  int
 
-	hasState  map[leds.LED]bool
-	lastState map[leds.LED]rules.State
-	hasLook   map[leds.LED]bool
-	lastLook  map[leds.LED]rules.Look
+	hasState   map[leds.LED]bool
+	lastState  map[leds.LED]rules.State
+	hasLook    map[leds.LED]bool
+	lastLook   map[leds.LED]rules.Look
+	nextRetry  map[leds.LED]time.Time
+	retryDelay map[leds.LED]time.Duration
 }
 
 func newDaemon(cfg config.Settings, writer leds.Writer, deps runtimeDeps, log *logger) *daemon {
@@ -101,6 +103,8 @@ func newDaemon(cfg config.Settings, writer leds.Writer, deps runtimeDeps, log *l
 		lastState:     make(map[leds.LED]rules.State),
 		hasLook:       make(map[leds.LED]bool),
 		lastLook:      make(map[leds.LED]rules.Look),
+		nextRetry:     make(map[leds.LED]time.Time),
+		retryDelay:    make(map[leds.LED]time.Duration),
 	}
 }
 
@@ -382,15 +386,33 @@ func (d *daemon) apply(ctx context.Context, forceAll bool) error {
 		if !forceAll && d.hasLook[u.led] && d.lastLook[u.led] == look {
 			continue
 		}
+		if next, ok := d.nextRetry[u.led]; !forceAll && ok && d.now().Before(next) {
+			continue
+		}
+		if ctx.Err() != nil {
+			break
+		}
 		key := "write:" + string(u.led)
-		if err := d.writer.Write(ctx, u.led, look); err != nil {
+		if err := d.writer.Write(context.WithoutCancel(ctx), u.led, look); err != nil {
 			d.log.Error(key, err)
+			delay := d.retryDelay[u.led] * 2
+			if delay < time.Second {
+				delay = time.Second
+			}
+			maxDelay := max(time.Second, d.cfg.StatusInterval)
+			if delay > maxDelay {
+				delay = maxDelay
+			}
+			d.retryDelay[u.led] = delay
+			d.nextRetry[u.led] = d.now().Add(delay)
 			if firstErr == nil {
 				firstErr = err
 			}
 			continue
 		}
 		d.log.Clear(key)
+		delete(d.retryDelay, u.led)
+		delete(d.nextRetry, u.led)
 		d.hasLook[u.led] = true
 		d.lastLook[u.led] = look
 	}

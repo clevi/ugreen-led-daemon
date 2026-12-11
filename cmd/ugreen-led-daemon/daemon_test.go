@@ -417,7 +417,9 @@ func TestDaemonRetriesFailedWrite(t *testing.T) {
 	cfg := mustLoadConfig(t, "ULD_BAYS=A1", "ULD_NET_IF=eth0")
 	var fake leds.Fake
 	var logBuf bytes.Buffer
+	now := time.Date(2026, 12, 11, 14, 0, 0, 0, time.UTC)
 	deps := fakeHostDeps(t, &fake)
+	deps.now = func() time.Time { return now }
 	d := newDaemon(cfg, &fake, deps, newLogger(&logBuf, deps.now))
 	ctx := context.Background()
 
@@ -430,13 +432,155 @@ func TestDaemonRetriesFailedWrite(t *testing.T) {
 		t.Fatalf("writes = %d, want 0", fake.Writes())
 	}
 
-	// Once hardware recovers, next apply writes all LEDs even with forceAll=false.
+	// Once hardware recovers and backoff elapses, next apply writes all LEDs
+	// even with forceAll=false.
+	now = now.Add(time.Second)
 	fake.Err = nil
 	if err := d.apply(ctx, false); err != nil {
 		t.Fatalf("retry apply failed: %v", err)
 	}
 	if fake.Writes() != 3 {
 		t.Errorf("writes after retry = %d, want 3", fake.Writes())
+	}
+}
+
+type stubWriter struct {
+	fn func(ctx context.Context, led leds.LED, look rules.Look) error
+}
+
+func (s stubWriter) Write(ctx context.Context, led leds.LED, look rules.Look) error {
+	return s.fn(ctx, led, look)
+}
+
+func TestDaemonWriteErrorBackoff(t *testing.T) {
+	cfg := mustLoadConfig(t, "ULD_BAYS=A1", "ULD_NET_IF=eth0", "ULD_STATUS_MS=3000")
+	now := time.Date(2026, 12, 11, 14, 0, 0, 0, time.UTC)
+
+	attempts := make(map[leds.LED]int)
+	failPower := true
+	writer := stubWriter{fn: func(_ context.Context, led leds.LED, _ rules.Look) error {
+		attempts[led]++
+		if led == leds.Power && failPower {
+			return errors.New("i2c busy")
+		}
+		return nil
+	}}
+
+	var logBuf bytes.Buffer
+	deps := fakeHostDeps(t, writer)
+	deps.now = func() time.Time { return now }
+	d := newDaemon(cfg, writer, deps, newLogger(&logBuf, deps.now))
+	ctx := context.Background()
+
+	d.mergeStatus(d.collectStatus(ctx))
+
+	// First failure on power schedules next retry at +1s; other LEDs succeed.
+	if err := d.apply(ctx, true); err == nil {
+		t.Fatal("initial apply = nil, want power error")
+	}
+	if attempts[leds.Power] != 1 || attempts[leds.Netdev] != 1 || attempts[leds.Disk(1)] != 1 {
+		t.Fatalf("initial attempts = %v, want 1 each", attempts)
+	}
+
+	// Repeated ticks before +1s must not retry power.
+	for _, dt := range []time.Duration{125 * time.Millisecond, 500 * time.Millisecond, 999 * time.Millisecond} {
+		now = time.Date(2026, 12, 11, 14, 0, 0, 0, time.UTC).Add(dt)
+		if err := d.apply(ctx, false); err != nil {
+			t.Fatalf("apply at +%v returned unexpected error: %v", dt, err)
+		}
+		if attempts[leds.Power] != 1 {
+			t.Fatalf("power attempts at +%v = %d, want 1 (still in backoff)", dt, attempts[leds.Power])
+		}
+	}
+
+	// At +1s, retry runs and fails -> backoff doubles to 2s (+3s total).
+	now = time.Date(2026, 12, 11, 14, 0, 1, 0, time.UTC)
+	if err := d.apply(ctx, false); err == nil {
+		t.Fatal("apply at +1s = nil, want power error")
+	}
+	if attempts[leds.Power] != 2 {
+		t.Fatalf("power attempts at +1s = %d, want 2", attempts[leds.Power])
+	}
+
+	// Still backed off at +2s.
+	now = now.Add(time.Second)
+	_ = d.apply(ctx, false)
+	if attempts[leds.Power] != 2 {
+		t.Fatalf("power attempts at +2s = %d, want 2", attempts[leds.Power])
+	}
+
+	// At +3s (2s after +1s), retry runs and fails -> backoff capped at StatusInterval (3s -> +6s).
+	now = now.Add(time.Second)
+	if err := d.apply(ctx, false); err == nil {
+		t.Fatal("apply at +3s = nil, want power error")
+	}
+	if attempts[leds.Power] != 3 {
+		t.Fatalf("power attempts at +3s = %d, want 3", attempts[leds.Power])
+	}
+
+	// Still backed off at +5s.
+	now = now.Add(2 * time.Second)
+	_ = d.apply(ctx, false)
+	if attempts[leds.Power] != 3 {
+		t.Fatalf("power attempts at +5s = %d, want 3", attempts[leds.Power])
+	}
+
+	// At +6s, power recovers -> succeeds and resets backoff.
+	now = now.Add(time.Second)
+	failPower = false
+	if err := d.apply(ctx, false); err != nil {
+		t.Fatalf("apply at +6s failed: %v", err)
+	}
+	if attempts[leds.Power] != 4 {
+		t.Fatalf("power attempts at +6s = %d, want 4", attempts[leds.Power])
+	}
+
+	// Trigger a state change on power while writes fail again and verify
+	// backoff starts back at 1s (not 3s).
+	failPower = true
+	d.hasZpool = false // power state changes OK -> FAULT, requiring a write
+	if err := d.apply(ctx, false); err == nil {
+		t.Fatal("apply with failing power on state change = nil, want error")
+	}
+	if attempts[leds.Power] != 5 {
+		t.Fatalf("power attempts after new failure = %d, want 5", attempts[leds.Power])
+	}
+	now = now.Add(time.Second)
+	if err := d.apply(ctx, false); err == nil {
+		t.Fatal("apply 1s after reset failure = nil, want error")
+	}
+	if attempts[leds.Power] != 6 {
+		t.Fatalf("power attempts 1s after reset failure = %d, want 6 (backoff was reset)", attempts[leds.Power])
+	}
+}
+
+func TestDaemonApplyCancelDoesNotCancelInFlightWrite(t *testing.T) {
+	cfg := mustLoadConfig(t, "ULD_BAYS=A1", "ULD_NET_IF=eth0")
+	ctx, cancel := context.WithCancel(context.Background())
+
+	var written []leds.LED
+	var writeCtxErr error
+	writer := stubWriter{fn: func(wctx context.Context, led leds.LED, _ rules.Look) error {
+		written = append(written, led)
+		// Simulate SIGTERM arriving while the first LED write is in flight.
+		cancel()
+		writeCtxErr = wctx.Err()
+		return nil
+	}}
+
+	var logBuf bytes.Buffer
+	deps := fakeHostDeps(t, writer)
+	d := newDaemon(cfg, writer, deps, newLogger(&logBuf, deps.now))
+	d.mergeStatus(d.collectStatus(context.Background()))
+
+	if err := d.apply(ctx, true); err != nil {
+		t.Fatalf("apply returned error: %v", err)
+	}
+	if writeCtxErr != nil {
+		t.Errorf("in-flight Write received canceled context: %v", writeCtxErr)
+	}
+	if len(written) != 1 || written[0] != leds.Power {
+		t.Errorf("written LEDs = %v, want only [power] before stopping on cancel", written)
 	}
 }
 

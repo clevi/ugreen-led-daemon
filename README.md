@@ -4,8 +4,8 @@ Drives the front-panel LEDs of UGREEN NAS units from disk and network
 activity, ZFS health and drive temperature. It runs in userspace with no
 kernel module, so it keeps working across TrueNAS updates. Built for TrueNAS.
 
-It is tested on the DXP4800 GT. Other UGREEN models with the same LED
-controller (up to 8 bays) should work, but are untested.
+It targets the DXP4800 GT (hardware validation pending). Other UGREEN models
+with the same LED controller (up to 8 bays) should work, but are untested.
 
 ## Usage
 
@@ -15,7 +15,7 @@ ugreen-led-daemon --config /mnt/hdd/tools/ugreen-led-daemon.env --once --dry-run
 
 # Run as a transient systemd service on TrueNAS (survives updates via init script)
 systemd-run --unit=ugreen-led-daemon \
-  -p Restart=always -p RestartSec=5 \
+  -p Restart=always -p RestartSec=5 -p RestartPreventExitStatus=2 \
   -p EnvironmentFile=/mnt/hdd/tools/ugreen-led-daemon.env \
   /mnt/hdd/tools/ugreen-led-daemon
 ```
