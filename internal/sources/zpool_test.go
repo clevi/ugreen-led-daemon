@@ -10,6 +10,38 @@ import (
 	"github.com/clevi/ugreen-led-daemon/internal/rules"
 )
 
+func TestParseZpoolStatusOnline(t *testing.T) {
+	z, err := ParseZpoolStatus(readTestdata(t, "zpool-status-online.txt"))
+	if err != nil {
+		t.Fatalf("ParseZpoolStatus returned error: %v", err)
+	}
+	want := []Pool{
+		{Name: "boot-pool", State: "ONLINE"},
+		{Name: "hdd", State: "ONLINE"},
+	}
+	if !slices.Equal(z.Pools, want) {
+		t.Errorf("Pools = %+v, want %+v", z.Pools, want)
+	}
+	wantDevices := map[string]string{
+		"/dev/sde3": "ONLINE", "/dev/sdf3": "ONLINE",
+		"/dev/sda1": "ONLINE", "/dev/sdb1": "ONLINE", "/dev/sdc1": "ONLINE", "/dev/sdd1": "ONLINE",
+	}
+	if len(z.Devices) != len(wantDevices) {
+		t.Errorf("Devices = %v, want %v", z.Devices, wantDevices)
+	}
+	for path, state := range wantDevices {
+		if z.Devices[path] != state {
+			t.Errorf("Devices[%q] = %q, want %q", path, z.Devices[path], state)
+		}
+	}
+	if z.UnmatchedUnhealthy {
+		t.Errorf("UnmatchedUnhealthy = true, want false")
+	}
+	if got, want := z.PoolsSummary(), (rules.Pools{}); got != want {
+		t.Errorf("PoolsSummary() = %+v, want %+v", got, want)
+	}
+}
+
 func TestParseZpoolStatusScrub(t *testing.T) {
 	z, err := ParseZpoolStatus(readTestdata(t, "zpool-status-scrub.txt"))
 	if err != nil {
@@ -61,7 +93,75 @@ func TestParseZpoolStatusResilver(t *testing.T) {
 			t.Errorf("Devices[%q] = %q, want %q", path, z.Devices[path], state)
 		}
 	}
+	if !z.UnmatchedUnhealthy {
+		t.Errorf("UnmatchedUnhealthy = false, want true")
+	}
 	if got, want := z.PoolsSummary(), (rules.Pools{Unhealthy: true, Resilvering: true}); got != want {
+		t.Errorf("PoolsSummary() = %+v, want %+v", got, want)
+	}
+}
+
+func TestParseZpoolStatusFaultedActiveSpare(t *testing.T) {
+	in := strings.Join([]string{
+		"  pool: hdd",
+		" state: DEGRADED",
+		"config:",
+		"",
+		"\tNAME             STATE     READ WRITE CKSUM",
+		"\thdd              DEGRADED     0     0     0",
+		"\t  raidz2-0       DEGRADED     0     0     0",
+		"\t    /dev/sda1    ONLINE       0     0     0",
+		"\t    spare-1      DEGRADED     0     0     0",
+		"\t      /dev/sdb1  UNAVAIL      0     0     0",
+		"\t      /dev/sdi1  FAULTED      3     0     0  too many errors",
+		"\t    spare-2      DEGRADED     0     0     0",
+		"\t      /dev/sdc1  UNAVAIL      0     0     0",
+		"\t      /dev/sdj1  ONLINE       0     0     0",
+		"\tspares",
+		"\t  /dev/sdi1      INUSE     currently in use",
+		"\t  /dev/sdj1      INUSE     currently in use",
+		"",
+		"errors: No known data errors",
+	}, "\n")
+	z, err := ParseZpoolStatus([]byte(in))
+	if err != nil {
+		t.Fatalf("ParseZpoolStatus returned error: %v", err)
+	}
+	if got := z.Devices["/dev/sdi1"]; got != "FAULTED" {
+		t.Errorf("Devices[/dev/sdi1] = %q, want FAULTED", got)
+	}
+	drives := Drives{DiskOf: map[string]string{
+		"sda1": "sda", "sdb1": "sdb", "sdc1": "sdc",
+		"sdi1": "sdi", "sdj1": "sdj",
+	}}
+	if got := z.DiskZFS("sdi", drives); got != rules.ZFSUnhealthy {
+		t.Errorf("DiskZFS(sdi) = %v, want ZFSUnhealthy", got)
+	}
+	if got := z.DiskZFS("sdj", drives); got != rules.ZFSOnline {
+		t.Errorf("DiskZFS(sdj) = %v, want ZFSOnline", got)
+	}
+}
+
+func TestParseZpoolStatusDataErrors(t *testing.T) {
+	in := strings.Join([]string{
+		"  pool: hdd",
+		" state: ONLINE",
+		"config:",
+		"",
+		"\tNAME           STATE     READ WRITE CKSUM",
+		"\thdd            ONLINE       0     0     0",
+		"\t  /dev/sda1    ONLINE       0     0     0",
+		"",
+		"errors: 2 data errors, use '-v' for a list",
+	}, "\n")
+	z, err := ParseZpoolStatus([]byte(in))
+	if err != nil {
+		t.Fatalf("ParseZpoolStatus returned error: %v", err)
+	}
+	if !z.Pools[0].HasErrors {
+		t.Errorf("Pools[0].HasErrors = false, want true")
+	}
+	if got, want := z.PoolsSummary(), (rules.Pools{Unhealthy: true}); got != want {
 		t.Errorf("PoolsSummary() = %+v, want %+v", got, want)
 	}
 }
@@ -126,20 +226,136 @@ func TestDiskZFS(t *testing.T) {
 		"nvme0n1p1": "nvme0n1",
 	}}
 	tests := map[string]rules.ZFSState{
+		"":        rules.NotInPool,
 		"sda":     rules.ZFSOnline,
 		"sdc":     rules.ZFSOnline,
 		"sdd":     rules.ZFSUnhealthy, // FAULTED
 		"sdg":     rules.ZFSOnline,    // resilvering in
 		"sdh":     rules.ZFSOnline,    // available spare
 		"sdi":     rules.ZFSOnline,    // spare in use
-		"sdj":     rules.NotInPool,
-		"nvme0n1": rules.ZFSOnline, // log device
-		"sdb":     rules.NotInPool, // the removed drive only shows as "was /dev/sdb1"
+		"sdj":     rules.ZFSUnhealthy, // unpooled while pool has unmatched GUID UNAVAIL
+		"nvme0n1": rules.ZFSOnline,    // log device
+		"sdb":     rules.ZFSUnhealthy, // removed drive shown only as GUID UNAVAIL
 	}
 	for disk, want := range tests {
 		if got := z.DiskZFS(disk, drives); got != want {
 			t.Errorf("DiskZFS(%q) = %v, want %v", disk, got, want)
 		}
+	}
+}
+
+func TestDiskZFSUnmatchedFault(t *testing.T) {
+	t.Run("GUID UNAVAIL", func(t *testing.T) {
+		in := strings.Join([]string{
+			"  pool: hdd",
+			" state: DEGRADED",
+			"config:",
+			"",
+			"\tNAME                       STATE     READ WRITE CKSUM",
+			"\thdd                        DEGRADED     0     0     0",
+			"\t  mirror-0                 DEGRADED     0     0     0",
+			"\t    /dev/sda1              ONLINE       0     0     0",
+			"\t    1234567890123456789    UNAVAIL      0     0     0  was /dev/sdb1",
+			"",
+			"errors: No known data errors",
+		}, "\n")
+		z, err := ParseZpoolStatus([]byte(in))
+		if err != nil {
+			t.Fatalf("ParseZpoolStatus returned error: %v", err)
+		}
+		// sdb is still in lsblk, but its partition table vanished (no sdb1).
+		drives := Drives{DiskOf: map[string]string{
+			"sda": "sda", "sda1": "sda",
+			"sdb": "sdb",
+		}}
+		if got := z.DiskZFS("sda", drives); got != rules.ZFSOnline {
+			t.Errorf("DiskZFS(sda) = %v, want ZFSOnline", got)
+		}
+		if got := z.DiskZFS("sdb", drives); got != rules.ZFSUnhealthy {
+			t.Errorf("DiskZFS(sdb) = %v, want ZFSUnhealthy", got)
+		}
+	})
+
+	t.Run("unresolved by-partuuid UNAVAIL", func(t *testing.T) {
+		in := strings.Join([]string{
+			"  pool: hdd",
+			" state: DEGRADED",
+			"config:",
+			"",
+			"\tNAME                                                   STATE     READ WRITE CKSUM",
+			"\thdd                                                    DEGRADED     0     0     0",
+			"\t  mirror-0                                             DEGRADED     0     0     0",
+			"\t    /dev/sda1                                          ONLINE       0     0     0",
+			"\t    /dev/disk/by-partuuid/01234567-89ab-cdef-0123-4567 UNAVAIL      0     0     0",
+			"",
+			"errors: No known data errors",
+		}, "\n")
+		z, err := ParseZpoolStatus([]byte(in))
+		if err != nil {
+			t.Fatalf("ParseZpoolStatus returned error: %v", err)
+		}
+		drives := Drives{DiskOf: map[string]string{
+			"sda": "sda", "sda1": "sda",
+			"sdb": "sdb",
+		}}
+		if got := z.DiskZFS("sda", drives); got != rules.ZFSOnline {
+			t.Errorf("DiskZFS(sda) = %v, want ZFSOnline", got)
+		}
+		if got := z.DiskZFS("sdb", drives); got != rules.ZFSUnhealthy {
+			t.Errorf("DiskZFS(sdb) = %v, want ZFSUnhealthy", got)
+		}
+	})
+
+	t.Run("healthy pool with unpooled drive", func(t *testing.T) {
+		z, err := ParseZpoolStatus(readTestdata(t, "zpool-status-online.txt"))
+		if err != nil {
+			t.Fatalf("ParseZpoolStatus returned error: %v", err)
+		}
+		drives := Drives{DiskOf: map[string]string{
+			"sda": "sda", "sda1": "sda",
+			"sdb": "sdb", "sdb1": "sdb",
+			"sdc": "sdc", "sdc1": "sdc",
+			"sdd": "sdd", "sdd1": "sdd",
+			"sdj": "sdj",
+		}}
+		if got := z.DiskZFS("sda", drives); got != rules.ZFSOnline {
+			t.Errorf("DiskZFS(sda) = %v, want ZFSOnline", got)
+		}
+		if got := z.DiskZFS("sdj", drives); got != rules.NotInPool {
+			t.Errorf("DiskZFS(sdj) = %v, want NotInPool", got)
+		}
+	})
+
+	t.Run("matched fault does not taint unpooled drive", func(t *testing.T) {
+		z := Zpool{Devices: map[string]string{
+			"/dev/sda1": "ONLINE",
+			"/dev/sdd1": "FAULTED",
+		}}
+		drives := Drives{DiskOf: map[string]string{
+			"sda": "sda", "sda1": "sda",
+			"sdd": "sdd", "sdd1": "sdd",
+			"sdj": "sdj",
+		}}
+		if got := z.DiskZFS("sdd", drives); got != rules.ZFSUnhealthy {
+			t.Errorf("DiskZFS(sdd) = %v, want ZFSUnhealthy", got)
+		}
+		if got := z.DiskZFS("sdj", drives); got != rules.NotInPool {
+			t.Errorf("DiskZFS(sdj) = %v, want NotInPool", got)
+		}
+	})
+}
+
+func TestDiskZFSEmptyDisk(t *testing.T) {
+	z := Zpool{
+		Devices: map[string]string{
+			"/dev/sda1":                  "ONLINE",
+			"/dev/disk/by-partuuid/dead": "UNAVAIL",
+		},
+		UnmatchedUnhealthy: true,
+	}
+	drives := Drives{DiskOf: map[string]string{"sda1": "sda"}}
+	if got := z.DiskZFS("", drives); got != rules.NotInPool {
+		t.Errorf("DiskZFS(\"\") = %v, want NotInPool", got)
 	}
 }
 
