@@ -198,6 +198,7 @@ values in the README:
 - `ULD_BAYS` has 1 to 8 entries, at least one non-empty, with no serial twice.
 - `ULD_NET_IF` has at least one interface; interfaces that don't exist are
   an error at startup (a link that later drops is `DOWN`, not an error).
+- `ULD_CLI`, if set, is an absolute path.
 - `ULD_TEMP_WARM` is below `ULD_TEMP_HOT`.
 - Brightness values are 0 to 255; timings are whole numbers from 1 to
   86400000 ms (one day); temperatures are whole numbers.
