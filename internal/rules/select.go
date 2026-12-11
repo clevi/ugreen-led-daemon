@@ -7,7 +7,8 @@ type ZFSState int
 const (
 	// NotInPool is a drive that is in no ZFS pool.
 	NotInPool ZFSState = iota
-	// ZFSOnline is a drive whose device in its pool is ONLINE.
+	// ZFSOnline is a drive whose device in its pool is ONLINE (or a hot
+	// spare that is AVAIL or INUSE).
 	ZFSOnline
 	// ZFSUnhealthy is a drive whose device in its pool is in any other
 	// state: DEGRADED, FAULTED, OFFLINE, REMOVED or UNAVAIL.

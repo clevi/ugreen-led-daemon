@@ -41,7 +41,7 @@ condition is true. Priorities are fixed. Every state has a **level**, used by
 | --- | --- | --- | --- | --- | --- |
 | 1 | `EMPTY` | No drive configured for this bay | none | `off` | `solid` |
 | 2 | `FAULT` | Configured drive missing, or its ZFS state isn't `ONLINE` (a hot spare that's `AVAIL` or `INUSE` is fine) | `error` | `red` | `blink` |
-| 3 | `HOT` | Temperature at or above `ULD_TEMP_HOT` | `warning` | `red` | `solid` |
+| 3 | `HOT` | Temperature at or above `ULD_TEMP_HOT` | `warning` | `orange` | `solid` |
 | 4 | `WARM` | Temperature at or above `ULD_TEMP_WARM` | `notice` | `yellow` | `solid` |
 | 5 | `UNUSED` | Drive present but in no ZFS pool | `notice` | `blue` | `solid` |
 | 6 | `OK` | Drive present and `ONLINE` | `ok` | `green` | `solid` |
@@ -92,7 +92,7 @@ settings stop the daemon at startup with a message saying what's allowed.
 | --- | --- | --- |
 | `ULD_BAYS` | required | Drive serial numbers in bay order, comma-separated, 1 to 8. An empty entry is an empty bay: `A1B2,C3D4,,E5F6`. |
 | `ULD_NET_IF` | required | Network interfaces, comma-separated: `enp4s0,enp9s0` |
-| `ULD_CLI` | unset | Path to `ugreen_leds_cli`. Unset downloads the pinned release next to the daemon. |
+| `ULD_CLI` | unset | Absolute path to `ugreen_leds_cli`. Unset downloads the pinned release next to the daemon. |
 
 ### Temperature
 

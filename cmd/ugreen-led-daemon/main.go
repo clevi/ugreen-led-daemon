@@ -24,9 +24,9 @@ import (
 const defaultLockPath = "/run/ugreen-led-daemon.lock"
 
 // version is set at build time with -ldflags "-X main.version=vX.Y.Z".
-// When it isn't, versionString falls back to the module version that
-// `go install` records, then to "dev".
-var version = ""
+// When it is empty, versionString falls back to the VCS or module
+// version Go records in build info, then to "dev".
+var version string
 
 // runtimeDeps holds the host interfaces the daemon talks to; tests swap them
 // for fakes so no test touches /proc, /sys, /dev/i2c-* or real commands.
@@ -109,7 +109,7 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer, 
 	flags.SetOutput(stderr)
 
 	showVersion := flags.Bool("version", false, "print the version and exit")
-	configPath := flags.String("config", "", "read `KEY=value` settings from this file; environment variables win")
+	configPath := flags.String("config", "", "read KEY=value settings from `file`; environment variables win")
 	once := flags.Bool("once", false, "run one status check, set the LEDs, and exit")
 	dryRun := flags.Bool("dry-run", false, "print LED changes to stdout instead of writing to hardware")
 	if err := flags.Parse(args); err != nil {
@@ -194,8 +194,7 @@ func printSettingsError(stderr io.Writer, err error) {
 }
 
 // versionString returns the version to print: the linker-set version if
-// there is one, else the main module's version from the build info, else
-// "dev".
+// there is one, else the VCS or module version Go records, else "dev".
 func versionString(linked string, readBuildInfo func() (*debug.BuildInfo, bool)) string {
 	if linked != "" {
 		return linked

@@ -9,7 +9,7 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"sort"
+	"slices"
 	"sync"
 
 	"github.com/clevi/ugreen-led-daemon/internal/rules"
@@ -34,13 +34,28 @@ type Writer interface {
 	Write(ctx context.Context, led LED, look rules.Look) error
 }
 
-// Fake records writes, for tests. It is safe for concurrent use.
+var (
+	_ Writer = (*CLI)(nil)
+	_ Writer = (*Fake)(nil)
+	_ Writer = (*Printer)(nil)
+)
+
+// Fake records writes, for tests. It is safe for concurrent use when Err is
+// changed through SetErr.
 type Fake struct {
 	mu     sync.Mutex
 	looks  map[LED]rules.Look
 	writes int
 	// Err, if set, is returned by every Write, which then records nothing.
+	// Use SetErr to change it concurrently with Write.
 	Err error
+}
+
+// SetErr sets Err safely for concurrent callers.
+func (f *Fake) SetErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Err = err
 }
 
 // Write records look as led's current look.
@@ -77,12 +92,12 @@ func (f *Fake) Writes() int {
 func (f *Fake) LEDs() []LED {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	var leds []LED
+	out := make([]LED, 0, len(f.looks))
 	for led := range f.looks {
-		leds = append(leds, led)
+		out = append(out, led)
 	}
-	sort.Slice(leds, func(i, j int) bool { return leds[i] < leds[j] })
-	return leds
+	slices.Sort(out)
+	return out
 }
 
 // Printer prints each write as a line instead of touching the LEDs. It is
