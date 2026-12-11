@@ -1,0 +1,12 @@
+{
+  "json_format_version": [1, 0],
+  "smartctl": {
+    "version": [7, 4],
+    "argv": ["smartctl", "--nocheck=standby", "--json", "--attributes", "/dev/sde"],
+    "messages": [
+      {"string": "/dev/sde: Unknown USB bridge [0x152d:0x0578 (0x209)]", "severity": "error"},
+      {"string": "Please specify device type with the -d option.", "severity": "error"}
+    ],
+    "exit_status": 1
+  }
+}

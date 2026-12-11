@@ -1,0 +1,95 @@
+{
+   "blockdevices": [
+      {
+         "name": "sda",
+         "pkname": null,
+         "type": "disk",
+         "serial": "ZR5ABC01"
+      },{
+         "name": "sda1",
+         "pkname": "sda",
+         "type": "part",
+         "serial": null
+      },{
+         "name": "sdb",
+         "pkname": null,
+         "type": "disk",
+         "serial": "ZR5ABC02"
+      },{
+         "name": "sdb1",
+         "pkname": "sdb",
+         "type": "part",
+         "serial": null
+      },{
+         "name": "sdc",
+         "pkname": null,
+         "type": "disk",
+         "serial": "  ZR5ABC03  "
+      },{
+         "name": "sdc1",
+         "pkname": "sdc",
+         "type": "part",
+         "serial": null
+      },{
+         "name": "sdd",
+         "pkname": null,
+         "type": "disk",
+         "serial": "ZR5ABC04"
+      },{
+         "name": "sdd1",
+         "pkname": "sdd",
+         "type": "part",
+         "serial": null
+      },{
+         "name": "sde",
+         "pkname": null,
+         "type": "disk",
+         "serial": "2219E5A1B2C3"
+      },{
+         "name": "sde1",
+         "pkname": "sde",
+         "type": "part",
+         "serial": null
+      },{
+         "name": "sde2",
+         "pkname": "sde",
+         "type": "part",
+         "serial": null
+      },{
+         "name": "sde3",
+         "pkname": "sde",
+         "type": "part",
+         "serial": null
+      },{
+         "name": "mmcblk0",
+         "pkname": null,
+         "type": "disk",
+         "serial": "0x1a2b3c4d"
+      },{
+         "name": "mmcblk0p1",
+         "pkname": "mmcblk0",
+         "type": "part",
+         "serial": null
+      },{
+         "name": "nvme0n1",
+         "pkname": null,
+         "type": "disk",
+         "serial": "S6S2NS0T123456A"
+      },{
+         "name": "nvme0n1p1",
+         "pkname": "nvme0n1",
+         "type": "part",
+         "serial": null
+      },{
+         "name": "md127",
+         "pkname": "nvme0n1p1",
+         "type": "raid1",
+         "serial": null
+      },{
+         "name": "zd0",
+         "pkname": null,
+         "type": "disk",
+         "serial": null
+      }
+   ]
+}
