@@ -2,7 +2,7 @@
 
 How `ugreen-led-daemon` works. [README.md](./README.md) is the reference for
 what each LED shows and every setting; this file explains how the daemon gets
-there. It is a plan: nothing is built yet.
+there.
 
 ## Goals
 
@@ -85,8 +85,9 @@ Details:
 - **Temperatures are compared in the unit of `ULD_TEMP_UNIT`.** `smartctl`
   reports Celsius; the daemon converts before comparing.
 - **A failed check keeps the last known state** for that input and logs the
-  error, rather than flipping LEDs to a guess. The exception is a configured
-  drive that disappears, which is `FAULT` by definition.
+  error, rather than flipping LEDs to a guess. If `zpool` has never succeeded
+  yet, power and present bays report `FAULT` rather than guessing `OK` or
+  `UNUSED`. A configured drive that disappears is `FAULT` by definition.
 
 ## Computing a look
 
@@ -144,8 +145,8 @@ Pinned release and how each look maps to CLI flags:
 | `breath` | the same, plus `-breath T_ON T_OFF` (from `ULD_BREATH_MS`) |
 
 Brightness must be set on every write: the GT leaves its LEDs at brightness 0
-after its startup pattern. At startup the daemon writes every LED once, so
-the panel matches its state even if something else changed it.
+after its startup pattern. At startup the daemon writes every configured LED
+once, so the panel matches its state even if something else changed it.
 
 **Later: direct I²C.** The controller is at address `0x3a` on the SMBus
 adapter, and each LED is set by a 12-byte write with a checksum (documented
@@ -172,14 +173,15 @@ by systemd, that exists only in memory and is recreated at every boot.
 
   ```sh
   systemd-run --unit=ugreen-led-daemon \
-    -p Restart=always -p RestartSec=5 \
+    -p Restart=always -p RestartSec=5 -p RestartPreventExitStatus=2 \
     -p EnvironmentFile=/mnt/<pool>/tools/ugreen-led-daemon.env \
     /mnt/<pool>/tools/ugreen-led-daemon
   ```
 
 - **Staying up:** systemd restarts it 5 seconds after any crash. A lock file
   (`/run/ugreen-led-daemon.lock`) still guards against a second copy started
-  by hand.
+  by hand. `--dry-run` skips the lock file so it can run alongside a live
+  daemon.
 - **After a reboot:** the transient service is gone with the old boot, and
   the post-init script creates it again. The pool holding the binary must be
   unlocked by then, which is automatic for key-encrypted pools; with a
@@ -247,6 +249,9 @@ loop's step of the build plan.
 `--once --dry-run` is the quickest way to check settings on a new machine.
 `--dry-run` on its own lets you watch states and activity change live without
 touching the LEDs.
+
+Flag names use hyphens (`--dry-run`) following standard Unix CLI style, as a
+deliberate exception to Google's Go best-practices `snake_case` flag rule.
 
 ## Code and releases
 
