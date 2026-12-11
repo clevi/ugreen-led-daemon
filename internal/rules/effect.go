@@ -46,8 +46,8 @@ type ActivityEffect int
 const (
 	// ActivityBlink sets the LED to hardware blink while there is I/O.
 	ActivityBlink ActivityEffect = iota
-	// ActivityFlicker turns the LED on and off with each activity tick
-	// that saw I/O.
+	// ActivityFlicker alternates dark and lit on consecutive busy ticks,
+	// starting dark, and shows the state when idle.
 	ActivityFlicker
 	// ActivityOff doesn't show I/O.
 	ActivityOff
