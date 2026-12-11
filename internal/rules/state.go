@@ -69,7 +69,7 @@ var white = Color{255, 255, 255}
 var stateInfos = [numStates]stateInfo{
 	DiskEmpty:  {GroupDisk, "EMPTY", LevelNone, Style{Off, Solid}, false},
 	DiskFault:  {GroupDisk, "FAULT", LevelError, Style{Color{255, 0, 0}, Blink}, false},
-	DiskHot:    {GroupDisk, "HOT", LevelWarning, Style{Color{255, 0, 0}, Solid}, true},
+	DiskHot:    {GroupDisk, "HOT", LevelWarning, Style{Color{255, 128, 0}, Solid}, true},
 	DiskWarm:   {GroupDisk, "WARM", LevelNotice, Style{Color{255, 255, 0}, Solid}, true},
 	DiskUnused: {GroupDisk, "UNUSED", LevelNotice, Style{Color{0, 0, 255}, Solid}, true},
 	DiskOK:     {GroupDisk, "OK", LevelOK, Style{Color{0, 255, 0}, Solid}, true},

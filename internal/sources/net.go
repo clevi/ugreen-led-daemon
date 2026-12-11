@@ -1,6 +1,7 @@
 package sources
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"path"
@@ -17,10 +18,18 @@ type Link struct {
 }
 
 // ReadLink reads iface's link state and packet counters from net, which is
-// /sys/class/net on the host.
+// /sys/class/net on the host. If iface does not exist in net, ReadLink
+// reports a down link with no error so a vanished interface does not leave
+// callers showing a stale up state.
 func ReadLink(net fs.FS, iface string) (Link, error) {
+	if !validInterfaceName(iface) {
+		return Link{}, fmt.Errorf("invalid interface name %q", iface)
+	}
 	state, err := readTrimmed(net, path.Join(iface, "operstate"))
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return Link{Up: false}, nil
+		}
 		return Link{}, err
 	}
 	var packets uint64
@@ -40,8 +49,15 @@ func ReadLink(net fs.FS, iface string) (Link, error) {
 
 // InterfaceExists reports whether iface is a network interface in net.
 func InterfaceExists(net fs.FS, iface string) bool {
+	if !validInterfaceName(iface) {
+		return false
+	}
 	_, err := fs.Stat(net, path.Join(iface, "operstate"))
 	return err == nil
+}
+
+func validInterfaceName(iface string) bool {
+	return iface != "" && iface != "." && iface != ".." && !strings.ContainsAny(iface, "/\\")
 }
 
 func readTrimmed(fsys fs.FS, name string) (string, error) {

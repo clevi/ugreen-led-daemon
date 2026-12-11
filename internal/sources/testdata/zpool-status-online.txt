@@ -1,0 +1,25 @@
+  pool: boot-pool
+ state: ONLINE
+config:
+
+	NAME           STATE     READ WRITE CKSUM
+	boot-pool      ONLINE       0     0     0
+	  mirror-0     ONLINE       0     0     0
+	    /dev/sde3  ONLINE       0     0     0
+	    /dev/sdf3  ONLINE       0     0     0
+
+errors: No known data errors
+
+  pool: hdd
+ state: ONLINE
+config:
+
+	NAME           STATE     READ WRITE CKSUM
+	hdd            ONLINE       0     0     0
+	  raidz2-0     ONLINE       0     0     0
+	    /dev/sda1  ONLINE       0     0     0
+	    /dev/sdb1  ONLINE       0     0     0
+	    /dev/sdc1  ONLINE       0     0     0
+	    /dev/sdd1  ONLINE       0     0     0
+
+errors: No known data errors
