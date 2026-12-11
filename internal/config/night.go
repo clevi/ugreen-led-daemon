@@ -12,13 +12,11 @@ type NightWindow struct {
 	Enabled bool
 	// Start and End are times of day, as time since midnight.
 	Start, End time.Duration
-
-	hasStart, hasEnd bool
 }
 
 // Contains reports whether t, in its own location, is inside the window.
 func (w NightWindow) Contains(t time.Time) bool {
-	if !w.Enabled {
+	if !w.Enabled || w.Start == w.End {
 		return false
 	}
 	h, m, s := t.Clock()
