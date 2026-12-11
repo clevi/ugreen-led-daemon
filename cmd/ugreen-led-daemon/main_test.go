@@ -70,6 +70,12 @@ func TestRun(t *testing.T) {
 			wantStderrPart: "unexpected arguments",
 		},
 		{
+			name:           "version with unexpected positional argument",
+			args:           []string{"--version", "extra"},
+			wantCode:       2,
+			wantStderrPart: "unexpected arguments",
+		},
+		{
 			name:           "valid settings, but the loop isn't built yet",
 			args:           nil,
 			environ:        validEnv,
@@ -148,7 +154,8 @@ func TestVersionString(t *testing.T) {
 	}{
 		{"linker version wins", "v0.1.0", withVersion("v0.0.9"), "v0.1.0"},
 		{"go install version", "", withVersion("v0.2.0"), "v0.2.0"},
-		{"local build", "", withVersion("(devel)"), "dev"},
+		{"dirty VCS pseudo-version", "", withVersion("v0.0.0-20261211061304-17da932719c0+dirty"), "v0.0.0-20261211061304-17da932719c0+dirty"},
+		{"devel build", "", withVersion("(devel)"), "dev"},
 		{"empty module version", "", withVersion(""), "dev"},
 		{"no build info", "", noInfo, "dev"},
 	}
