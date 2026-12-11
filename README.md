@@ -21,7 +21,7 @@ condition is true. Priorities are fixed. Every state has a **level**, used by
 | Priority | State | Condition | Level | Color | Effect |
 | --- | --- | --- | --- | --- | --- |
 | 1 | `EMPTY` | No drive configured for this bay | none | `off` | `solid` |
-| 2 | `FAULT` | Configured drive missing, or its ZFS state isn't `ONLINE` | `error` | `red` | `blink` |
+| 2 | `FAULT` | Configured drive missing, or its ZFS state isn't `ONLINE` (a hot spare that's `AVAIL` or `INUSE` is fine) | `error` | `red` | `blink` |
 | 3 | `HOT` | Temperature at or above `ULD_TEMP_HOT` | `warning` | `orange` | `solid` |
 | 4 | `WARM` | Temperature at or above `ULD_TEMP_WARM` | `notice` | `yellow` | `solid` |
 | 5 | `UNUSED` | Drive present but in no ZFS pool | `notice` | `blue` | `solid` |
@@ -38,7 +38,7 @@ condition is true. Priorities are fixed. Every state has a **level**, used by
 
 | Priority | State | Condition | Level | Color | Effect |
 | --- | --- | --- | --- | --- | --- |
-| 1 | `FAULT` | Any pool is `DEGRADED` or worse | `error` | `red` | `blink` |
+| 1 | `FAULT` | Any pool, the boot pool included, is `DEGRADED` or worse | `error` | `red` | `blink` |
 | 2 | `RESILVER` | A resilver is running | `warning` | `yellow` | `breath` |
 | 3 | `SCRUB` | A scrub is running | `notice` | `white` | `breath` |
 | 4 | `OK` | Otherwise | `ok` | `white` | `solid` |
