@@ -164,11 +164,12 @@ is TrueNAS's own configuration, including Init/Shutdown Scripts. So the
 daemon runs as a **transient systemd service**: a real service, supervised
 by systemd, that exists only in memory and is recreated at every boot.
 
-- **Where it lives:** TrueNAS's boot pool can't run programs, so the binary,
-  the downloaded CLI and an env file of settings go on a dataset, such as
-  `/mnt/<pool>/tools`.
-- **Starting:** a TrueNAS post-init script, run at every boot, checks the
-  binary's sha256 and then starts it with `systemd-run`:
+- **Where it lives:** TrueNAS's boot pool can't run programs, so the binary
+  and an env file of settings go on a dataset, such as `/mnt/<pool>/tools`.
+- **Starting:** a TrueNAS post-init script runs
+  `ugreen-led-daemon-truenas-start.sh` (`truenas/start.sh`) at every boot.
+  It writes the env file, installs the binary if it's missing or differs,
+  and starts it with `systemd-run`:
 
   ```sh
   systemd-run --unit=ugreen-led-daemon \
@@ -177,6 +178,20 @@ by systemd, that exists only in memory and is recreated at every boot.
     /mnt/<pool>/tools/ugreen-led-daemon
   ```
 
+- **The start script ships with each release.** TrueNAS caps an init
+  command at 1024 characters, which is too short for the script itself, so
+  the NAS must be able to download it. The release workflow runs
+  `truenas/bake.sh`, which writes the release's tag and its binary's sha256
+  into the script, and lists the result in `SHA256SUMS`. Pinning the
+  script's sha256 therefore pins the binary too: one checksum, not two.
+  The script in the repo has placeholders and refuses to run unless given
+  `-v` and `-s`, so a copy from `main` can't install something unchecked.
+- **Shell access:** with `-u USER`, the script adds
+  `alias sudo='sudo ' ugreen-led-daemon=<dir>/ugreen-led-daemon` to the
+  user's `~/.zshrc` or `~/.bashrc`. TrueNAS keeps `/usr` read-only and sudo
+  resets PATH, so a PATH entry wouldn't reach `sudo ugreen-led-daemon`. It
+  runs as root in a folder the user owns, so it builds the new file beside
+  the old one and moves it into place, and skips a symlink.
 - **Staying up:** systemd restarts it 5 seconds after any crash. A lock file
   (`/run/ugreen-led-daemon.lock`) still guards against a second copy started
   by hand. `--dry-run` skips the lock file so it can run alongside a live
@@ -296,6 +311,8 @@ deliberate exception to Google's Go best-practices `snake_case` flag rule.
   - `internal/rules/`: states, priorities, levels and looks (pure functions).
   - `internal/sources/`: lsblk, zpool, smartctl, `/proc` and `/sys` readers.
   - `internal/leds/`: the LED interface, the CLI writer, and a fake for tests.
+  - `truenas/`: the TrueNAS start script, `bake.sh` for releases, and their
+    offline test (fakes for systemd, curl and users).
 - **Tests:** table tests for every rule in the README, and parsers tested on
   captured `zpool status`, `smartctl` and `/proc` output in `testdata/`. No
   test touches real hardware.
@@ -328,10 +345,9 @@ Each step is its own pull request, with tests, and leaves `main` working.
    `--once`, `--dry-run`, logging with repeated-error summaries, the lock
    file and `SIGTERM`.
 7. **Release:** a tag `vX.Y.Z` workflow that builds the static binary and
-   publishes it with `SHA256SUMS`.
+   publishes it with the TrueNAS start script and `SHA256SUMS`.
 8. **Deploy on Cole's NAS:** in
-   [clevi/homelab-infra](https://github.com/clevi/homelab-infra), replace the
-   LED script from its PR #234 with the pinned release, the env file and the
-   `systemd-run` init script.
+   [clevi/homelab-infra](https://github.com/clevi/homelab-infra), an init
+   script that downloads the pinned start script and runs it.
 
 Real hardware is only touched in step 8, by Cole.

@@ -53,6 +53,11 @@ jobs:
       - name: Run tests
         run: go test -race ./...
 
+      - name: Check the TrueNAS start script
+        run: |
+          shellcheck truenas/*.sh
+          truenas/start_test.sh
+
       - name: Build static Linux binary
         env:
           CGO_ENABLED: "0"
@@ -64,7 +69,14 @@ jobs:
             -ldflags "-s -w -X main.version=${GITHUB_REF_NAME}" \
             -o dist/ugreen-led-daemon-linux-amd64 \
             ./cmd/ugreen-led-daemon
-          (cd dist && sha256sum ugreen-led-daemon-linux-amd64 > SHA256SUMS)
+
+      - name: Bake the TrueNAS start script
+        run: |
+          truenas/bake.sh "${GITHUB_REF_NAME}" \
+            dist/ugreen-led-daemon-linux-amd64 \
+            dist/ugreen-led-daemon-truenas-start.sh
+          (cd dist && sha256sum ugreen-led-daemon-linux-amd64 \
+            ugreen-led-daemon-truenas-start.sh > SHA256SUMS)
 
       - name: Verify binary version
         run: |
@@ -81,6 +93,7 @@ jobs:
           name: dist
           path: |
             dist/ugreen-led-daemon-linux-amd64
+            dist/ugreen-led-daemon-truenas-start.sh
             dist/SHA256SUMS
           if-no-files-found: error
 
@@ -114,5 +127,6 @@ jobs:
           fi
           gh release create "${GITHUB_REF_NAME}" \
             dist/ugreen-led-daemon-linux-amd64 \
+            dist/ugreen-led-daemon-truenas-start.sh \
             dist/SHA256SUMS \
             "${args[@]}"

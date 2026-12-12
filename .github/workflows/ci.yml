@@ -37,6 +37,11 @@ jobs:
       - name: Run tests
         run: go test -race ./...
 
+      - name: Check the TrueNAS start script
+        run: |
+          shellcheck truenas/*.sh
+          truenas/start_test.sh
+
       - name: Lint Markdown
         run: npx --yes markdownlint-cli2@0.24.2 "**/*.md"
 
