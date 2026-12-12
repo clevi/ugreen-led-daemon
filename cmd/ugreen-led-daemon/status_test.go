@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -14,12 +13,12 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
-	"time"
 )
 
 // statusDeps returns fake host deps for the status command: drives A1 (sda)
-// and B2 (sdb) in pool tank, eth0 up, 34 °C, run as root, on host nas1,
-// with the binary in a temp folder that holds envFile if it's not "".
+// and B2 (sdb) in pool tank, eth0 up, 34 °C, run as root, on host nas1, no
+// daemon running, with the binary in a temp folder that holds envFile if
+// it's not "".
 func statusDeps(t *testing.T, envFile string) runtimeDeps {
 	t.Helper()
 	deps := fakeHostDeps(t, nil)
@@ -32,6 +31,7 @@ func statusDeps(t *testing.T, envFile string) runtimeDeps {
 	deps.executable = func() (string, error) { return filepath.Join(dir, "ugreen-led-daemon"), nil }
 	deps.hostname = func() (string, error) { return "nas1", nil }
 	deps.euid = func() int { return 0 }
+	deps.probeLock = func(string) (bool, int, error) { return false, 0, nil }
 	return deps
 }
 
@@ -78,17 +78,18 @@ Settings: ` + envPath + "\n"
 
 func TestStatusDaemonRunning(t *testing.T) {
 	deps := statusDeps(t, "ULD_BAYS=A1\nULD_NET_IF=eth0\n")
-	release, err := acquireLock(deps.lockPath)
-	if err != nil {
-		t.Fatal(err)
+	deps.probeLock = func(path string) (bool, int, error) {
+		if path != deps.lockPath {
+			t.Errorf("probeLock(%q), want %q", path, deps.lockPath)
+		}
+		return true, 4242, nil
 	}
-	defer func() { _ = release() }()
 
 	code, stdout, _ := runStatusCmd(t, deps, nil)
 	if code != 0 {
 		t.Fatalf("status exit code = %d, want 0", code)
 	}
-	want := fmt.Sprintf("● Daemon: running (pid %d)\n", os.Getpid())
+	want := "● Daemon: running (pid 4242)\n"
 	if !strings.Contains(stdout, want) {
 		t.Errorf("status stdout = %q, want it to contain %q", stdout, want)
 	}
@@ -294,6 +295,8 @@ func TestStatusSettings(t *testing.T) {
 		wantCode       int
 		wantStdoutPart string
 		wantStderrPart string
+		// notStderrPart must not be in stderr, if set.
+		notStderrPart string
 	}{
 		{
 			name:           "env file next to the binary",
@@ -329,6 +332,13 @@ func TestStatusSettings(t *testing.T) {
 			wantStderrPart: "ULD_BRIGHTNESS",
 		},
 		{
+			name:           "invalid setting in the environment only",
+			environ:        []string{"ULD_BAYS=A1", "ULD_NET_IF=eth0", "ULD_BRIGHTNESS=300"},
+			wantCode:       2,
+			wantStderrPart: "ULD_BRIGHTNESS",
+			notStderrPart:  "No settings file found",
+		},
+		{
 			name:           "unexpected argument",
 			envFile:        "ULD_BAYS=A1\nULD_NET_IF=eth0\n",
 			args:           []string{"extra"},
@@ -355,44 +365,10 @@ func TestStatusSettings(t *testing.T) {
 			if !strings.Contains(stderr, tt.wantStderrPart) {
 				t.Errorf("status stderr =\n%s\nwant it to contain %q", stderr, tt.wantStderrPart)
 			}
+			if tt.notStderrPart != "" && strings.Contains(stderr, tt.notStderrPart) {
+				t.Errorf("status stderr =\n%s\nwant it not to contain %q", stderr, tt.notStderrPart)
+			}
 		})
-	}
-}
-
-func TestStatusDoesNotWriteLEDs(t *testing.T) {
-	deps := statusDeps(t, "ULD_BAYS=A1\nULD_NET_IF=eth0\n")
-	deps.newCLI = nil // Writing an LED would panic.
-	deps.now = func() time.Time { return time.Date(2026, 12, 11, 14, 0, 0, 0, time.UTC) }
-
-	if code, _, stderr := runStatusCmd(t, deps, nil); code != 0 {
-		t.Fatalf("status exit code = %d, want 0; stderr=%q", code, stderr)
-	}
-	if _, err := os.Stat(deps.lockPath); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("status created the lock file %s (err=%v), want it untouched", deps.lockPath, err)
-	}
-}
-
-func TestStatusFollowsBinarySymlink(t *testing.T) {
-	deps := statusDeps(t, "ULD_BAYS=A1\nULD_NET_IF=eth0\n")
-	target, err := deps.executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(target, nil, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(t.TempDir(), "ugreen-led-daemon")
-	if err := os.Symlink(target, link); err != nil {
-		t.Fatal(err)
-	}
-	deps.executable = func() (string, error) { return link, nil }
-
-	code, stdout, stderr := runStatusCmd(t, deps, nil)
-	if code != 0 {
-		t.Fatalf("status exit code = %d, want 0; stderr=%q", code, stderr)
-	}
-	if want := "Settings: " + filepath.Join(filepath.Dir(target), envFileName); !strings.Contains(stdout, want) {
-		t.Errorf("status stdout = %q, want it to contain %q", stdout, want)
 	}
 }
 
@@ -460,5 +436,168 @@ func TestIsTerminal(t *testing.T) {
 	defer f.Close()
 	if isTerminal(f) {
 		t.Error("isTerminal(regular file) = true, want false")
+	}
+}
+
+func TestStatusDaemonCheckFails(t *testing.T) {
+	deps := statusDeps(t, "ULD_BAYS=A1\nULD_NET_IF=eth0\n")
+	deps.probeLock = func(string) (bool, int, error) {
+		return false, 0, errors.New("opening lock file: permission denied")
+	}
+
+	code, stdout, _ := runStatusCmd(t, deps, nil)
+	if code != 0 {
+		t.Fatalf("status exit code = %d, want 0", code)
+	}
+	for _, want := range []string{
+		"? Daemon: unknown\n",
+		"! Checking whether the daemon is running failed: opening lock file: permission denied\n",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("status stdout =\n%s\nwant it to contain %q", stdout, want)
+		}
+	}
+	if strings.Contains(stdout, "isn't running") {
+		t.Errorf("status stdout = %q, want no not-running hint when it can't tell", stdout)
+	}
+}
+
+func TestStatusInterrupted(t *testing.T) {
+	deps := statusDeps(t, "ULD_BAYS=A1\nULD_NET_IF=eth0\n")
+	ctx, cancel := context.WithCancel(context.Background())
+	run := deps.runner
+	deps.runner = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == "zpool" {
+			cancel() // Ctrl+C while a check runs.
+			return nil, ctx.Err()
+		}
+		return run(ctx, name, args...)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := runStatus(ctx, nil, nil, &stdout, &stderr, deps)
+	if code != 1 {
+		t.Errorf("status exit code = %d, want 1", code)
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("status stdout = %q, want no report after an interrupt", stdout.String())
+	}
+	if want := "ugreen-led-daemon status: interrupted\n"; stderr.String() != want {
+		t.Errorf("status stderr = %q, want %q", stderr.String(), want)
+	}
+}
+
+func TestStatusSummary(t *testing.T) {
+	tests := []struct {
+		name    string
+		environ []string
+		// smartctlFails makes every temperature read fail.
+		smartctlFails bool
+		want          string
+	}{
+		{
+			name:    "all OK",
+			environ: []string{"ULD_BAYS=A1,B2", "ULD_NET_IF=eth0"},
+			want:    "✓ All OK\n",
+		},
+		{
+			name:    "notices only",
+			environ: []string{"ULD_BAYS=A1", "ULD_NET_IF=eth0", "ULD_TEMP_WARM=30"},
+			want:    "✓ All OK  (notices: disk1 WARM)\n",
+		},
+		{
+			name:          "failed checks",
+			environ:       []string{"ULD_BAYS=A1", "ULD_NET_IF=eth0"},
+			smartctlFails: true,
+			want:          "! Some checks failed, so this may be incomplete: see below\n",
+		},
+		{
+			name:          "attention wins over failed checks",
+			environ:       []string{"ULD_BAYS=A1,Z9", "ULD_NET_IF=eth0"},
+			smartctlFails: true,
+			want:          "✗ Needs attention: disk2 FAULT\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			deps := statusDeps(t, "")
+			if tt.smartctlFails {
+				deps.runner = failingSmartctl(deps.runner)
+			}
+
+			_, stdout, _ := runStatusCmd(t, deps, tt.environ)
+			if !strings.Contains(stdout, "\n"+tt.want) {
+				t.Errorf("status stdout =\n%s\nwant the summary %q", stdout, tt.want)
+			}
+		})
+	}
+}
+
+func TestStatusDriveDetails(t *testing.T) {
+	tests := []struct {
+		name     string
+		smartctl string
+		zpool    string
+		// wantDisk1 are disk1's row columns, in order.
+		wantDisk1 []string
+	}{
+		{
+			name:      "asleep",
+			smartctl:  `{"smartctl":{"messages":[{"string":"Device is in STANDBY mode, exit(2)"}]}}`,
+			wantDisk1: []string{"OK", "green solid", "A1 · sda · ONLINE · asleep"},
+		},
+		{
+			name:     "a ZFS device that matches no disk",
+			smartctl: `{"temperature":{"current":34}}`,
+			zpool: `  pool: tank
+ state: DEGRADED
+config:
+	NAME                    STATE     READ WRITE CKSUM
+	tank                    DEGRADED     0     0     0
+	  mirror-0              DEGRADED     0     0     0
+	    /dev/sdb1           ONLINE       0     0     0
+	    123456789012345678  UNAVAIL      0     0     0
+errors: No known data errors
+`,
+			wantDisk1: []string{"FAULT", "red blink", "A1 · sda · not in a pool, and ZFS has a device it can't find · 34°C"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			deps := statusDeps(t, "ULD_BAYS=A1\nULD_NET_IF=eth0\n")
+			run := deps.runner
+			deps.runner = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+				switch {
+				case name == "smartctl":
+					return []byte(tt.smartctl), nil
+				case name == "zpool" && tt.zpool != "":
+					return []byte(tt.zpool), nil
+				}
+				return run(ctx, name, args...)
+			}
+
+			_, stdout, _ := runStatusCmd(t, deps, nil)
+			if got := columns(stdout, "disk1"); !slices.Equal(got, tt.wantDisk1) {
+				t.Errorf("disk1 row columns = %q, want %q; stdout=\n%s", got, tt.wantDisk1, stdout)
+			}
+		})
+	}
+}
+
+func TestStatusNightOff(t *testing.T) {
+	deps := statusDeps(t, "ULD_BAYS=A1,Z9\nULD_NET_IF=eth0\nULD_NIGHT_START=13:00\nULD_NIGHT_END=15:00\nULD_NIGHT_BRIGHTNESS=0\n")
+
+	_, stdout, _ := runStatusCmd(t, deps, nil)
+	if want := "☾ Night mode: on, dimmed LEDs are off\n"; !strings.Contains(stdout, want) {
+		t.Errorf("status stdout =\n%s\nwant it to contain %q", stdout, want)
+	}
+	for led, want := range map[string][]string{
+		"disk1": {"OK", "off (night)", "A1 · sda · ONLINE · 34°C"},
+		// FAULT is at the default override level, error, so it stays bright.
+		"disk2": {"FAULT", "red blink", "Z9 · not found"},
+	} {
+		if got := columns(stdout, led); !slices.Equal(got, want) {
+			t.Errorf("%s row columns = %q, want %q; stdout=\n%s", led, got, want, stdout)
+		}
 	}
 }

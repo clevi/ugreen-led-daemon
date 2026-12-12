@@ -65,12 +65,17 @@ does, and each state is colored by its [level](#levels).
   env file side by side, `ugreen-led-daemon status` needs no flags.
 - **Daemon:** it says whether a daemon holds the lock file, and warns when
   none does, since the LEDs then may not show what it reports.
+- **Failed checks:** a check that fails, such as reading a temperature, is
+  listed under the table. If no LED needs attention, the summary then says
+  the report may be incomplete, not "All OK".
 - **No activity:** it shows each LED's state without disk or network
-  activity on top.
+  activity on top. At night it marks dimmed LEDs `(dim)`, and LEDs night
+  mode turns off `(night)`.
 - **Plain output:** no colors when the output isn't a terminal, when
   `NO_COLOR` is set, when `TERM=dumb`, or with `--no-color`.
-- **Exit status:** 0 when it printed the report (whatever the LEDs show), 2
-  for bad arguments or settings.
+- **Exit status:** 0 when it printed the report (whatever the LEDs show), 1
+  when interrupted (Ctrl+C) before it could, and 2 for bad arguments or
+  settings.
 
 ## What the LEDs show
 

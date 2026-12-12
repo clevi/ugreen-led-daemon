@@ -43,6 +43,8 @@ type runtimeDeps struct {
 	executable func() (string, error)
 	euid       func() int
 	stdoutTTY  bool
+	// probeLock reports whether a daemon holds the lock file, and its pid.
+	probeLock func(path string) (held bool, pid int, err error)
 }
 
 func defaultDeps() runtimeDeps {
@@ -58,6 +60,7 @@ func defaultDeps() runtimeDeps {
 		executable: os.Executable,
 		euid:       os.Geteuid,
 		stdoutTTY:  isTerminal(os.Stdout),
+		probeLock:  probeLock,
 	}
 }
 

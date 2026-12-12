@@ -263,10 +263,17 @@ report of every LED's state and the reason for it (README,
   from systemd's `EnvironmentFile`, and nothing it doesn't name.
 - **Is the daemon running?** It tries a shared, non-blocking `flock` on the
   lock file and releases it at once. If that fails, a daemon holds the lock,
-  and the pid comes from the file. It never creates the lock file.
+  and the pid comes from the file. It never creates the lock file. A daemon
+  starting in that instant finds the lock taken and exits; systemd restarts
+  it. If the check itself fails, such as no permission to read the lock
+  file, status says "unknown" and lists the error.
 - **Problems it can't check,** such as a failed `smartctl`, are listed under
-  the table and don't change the exit status. A missing `ULD_NET_IF`
-  interface is reported, not fatal, so status still shows everything else.
+  the table and don't change the exit status. They do keep the summary from
+  saying "All OK", since a failed check can hide a problem. A missing
+  `ULD_NET_IF` interface is reported, not fatal, so status still shows
+  everything else.
+- **Interrupted:** on Ctrl+C the checks are cut short, so status prints no
+  report and exits 1.
 - **Output:** plain text with ANSI colors only on a terminal. The dot uses
   the LED's own 24-bit color, with ANSI blink for `blink`.
 - **No subcommand library:** with one subcommand, `run` dispatches on the

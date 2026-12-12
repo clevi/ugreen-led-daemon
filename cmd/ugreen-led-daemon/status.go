@@ -39,16 +39,22 @@ temperatures.
 Settings come from the environment and --config FILE. Without --config, it
 reads ` + envFileName + ` from the binary's folder, if there is one.
 
+Exit status: 0 when the report was printed, 1 when interrupted, 2 for bad
+arguments or settings.
+
 Flags:
 `
 
 // ledRow is one LED's line in the status report.
 type ledRow struct {
-	led     leds.LED
-	state   rules.State
-	look    rules.Look
-	dimmed  bool
-	details []string
+	led   leds.LED
+	state rules.State
+	look  rules.Look
+	// dimmed is whether night mode dims this LED, and nightOff whether it
+	// turns it off.
+	dimmed   bool
+	nightOff bool
+	details  []string
 }
 
 // statusReport is everything the status command prints.
@@ -75,7 +81,8 @@ type daemonStatus struct {
 }
 
 // runStatus runs the status command and returns its exit status: 0 when
-// the report was printed, 2 for bad arguments or settings.
+// the report was printed, 1 when interrupted or it can't print, 2 for bad
+// arguments or settings.
 func runStatus(ctx context.Context, args, environ []string, stdout, stderr io.Writer, deps runtimeDeps) int {
 	flags := flag.NewFlagSet("ugreen-led-daemon status", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -104,7 +111,7 @@ func runStatus(ctx context.Context, args, environ []string, stdout, stderr io.Wr
 	cfg, err := config.Load(environ, path)
 	if err != nil {
 		printSettingsError(stderr, err)
-		if path == "" {
+		if path == "" && !hasSettingsEnv(environ) {
 			fmt.Fprintf(stderr, "No settings file found. Pass --config FILE, or put %s next to the binary.\n", envFileName)
 		}
 		return 2
@@ -116,13 +123,23 @@ func runStatus(ctx context.Context, args, environ []string, stdout, stderr io.Wr
 	}
 	d := newDaemon(cfg, nil, deps, newLogger(io.Discard, now))
 	snap := d.collectStatus(ctx)
+	if ctx.Err() != nil {
+		// Interrupted (Ctrl+C): the checks were cut short, so a report
+		// would show failures that aren't real.
+		fmt.Fprintln(stderr, "ugreen-led-daemon status: interrupted")
+		return 1
+	}
 	d.mergeStatus(snap)
 
 	report := buildReport(cfg, d, snap, now())
 	report.version = versionString(version, debug.ReadBuildInfo)
 	report.configPath = path
 	report.host = hostname(deps.hostname)
-	report.daemon = checkDaemon(deps.lockPath)
+	var daemonErr error
+	report.daemon, daemonErr = checkDaemon(deps.probeLock, deps.lockPath)
+	if daemonErr != nil {
+		report.problems = append(report.problems, fmt.Sprintf("Checking whether the daemon is running failed: %v", daemonErr))
+	}
 	report.addHints(snap, deps.euid)
 
 	p := painter{on: !*noColor && deps.stdoutTTY && !hasEnv(environ, "NO_COLOR") && envValue(environ, "TERM") != "dumb"}
@@ -164,15 +181,26 @@ func hostname(get func() (string, error)) string {
 	return name
 }
 
-func checkDaemon(lockPath string) daemonStatus {
-	if lockPath == "" {
-		return daemonStatus{}
+// checkDaemon reports whether a daemon holds the lock file at lockPath.
+func checkDaemon(probe func(string) (bool, int, error), lockPath string) (daemonStatus, error) {
+	if probe == nil || lockPath == "" {
+		return daemonStatus{}, nil
 	}
-	held, pid, err := probeLock(lockPath)
+	held, pid, err := probe(lockPath)
 	if err != nil {
-		return daemonStatus{}
+		return daemonStatus{}, err
 	}
-	return daemonStatus{known: true, running: held, pid: pid}
+	return daemonStatus{known: true, running: held, pid: pid}, nil
+}
+
+// hasSettingsEnv reports whether environ sets any daemon setting.
+func hasSettingsEnv(environ []string) bool {
+	for _, kv := range environ {
+		if strings.HasPrefix(kv, config.Prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // hasEnv reports whether key is set to a non-empty value in environ.
@@ -180,7 +208,8 @@ func hasEnv(environ []string, key string) bool {
 	return envValue(environ, key) != ""
 }
 
-// envValue returns key's value in environ: the last one, as os.Getenv does.
+// envValue returns key's value in environ: the last one, as config.Load
+// reads settings.
 func envValue(environ []string, key string) string {
 	value := ""
 	for _, kv := range environ {
@@ -206,22 +235,27 @@ func buildReport(cfg config.Settings, d *daemon, snap statusSnapshot, now time.T
 		temps[t.serial] = t
 	}
 
-	for i, u := range d.updates(now) {
+	bay := 0
+	for _, u := range d.updates(now) {
 		row := ledRow{
 			led:   u.led,
 			state: u.state,
 			// Activity isn't measured by a one-off check.
 			look: params.Look(u.state, rules.Moment{Night: r.night}),
 		}
-		row.dimmed = r.night && row.look != (rules.Look{}) && row.look.Brightness < cfg.Brightness
-		switch {
-		case u.led == leds.Power:
+		if r.night {
+			day := params.Look(u.state, rules.Moment{})
+			row.nightOff = row.look == (rules.Look{}) && day != (rules.Look{})
+			row.dimmed = row.look != (rules.Look{}) && row.look.Brightness < day.Brightness
+		}
+		switch u.led {
+		case leds.Power:
 			row.details = powerDetails(snap)
-		case u.led == leds.Netdev:
+		case leds.Netdev:
 			row.details = netDetails(snap, d.netFS)
 		default:
-			bay := i - 2
 			row.details = bayDetails(cfg.Bays[bay], u.state, snap, temps, thresh)
+			bay++
 		}
 		r.rows = append(r.rows, row)
 	}
@@ -408,7 +442,10 @@ func (r *statusReport) render(p painter) string {
 	default:
 		fmt.Fprintf(&b, "%s Daemon: not running\n", p.paint("○", ansiYellow))
 	}
-	if r.night {
+	switch {
+	case r.night && r.nightLevel == 0:
+		fmt.Fprintf(&b, "%s Night mode: on, dimmed LEDs are off\n", p.paint("☾", ansiBlue))
+	case r.night:
 		fmt.Fprintf(&b, "%s Night mode: on, dimmed LEDs at brightness %d\n", p.paint("☾", ansiBlue), r.nightLevel)
 	}
 	b.WriteString("\n")
@@ -446,13 +483,17 @@ func (r *statusReport) render(p painter) string {
 
 func rowLookText(row ledRow) string {
 	text := lookText(row.look)
-	if row.dimmed {
+	switch {
+	case row.nightOff:
+		text += " (night)"
+	case row.dimmed:
 		text += " (dim)"
 	}
 	return text
 }
 
-// summary is one line: "All OK", or which LEDs need attention.
+// summary is one line: which LEDs need attention, "All OK", or that some
+// checks failed, so the LEDs may hide a problem.
 func (r *statusReport) summary(p painter) string {
 	var attention, notices []string
 	for _, row := range r.rows {
@@ -472,6 +513,9 @@ func (r *statusReport) summary(p painter) string {
 		return line
 	}
 	line := p.paint("✓ All OK", ansiGreen, ansiBold)
+	if len(r.problems) > 0 {
+		line = p.paint("! Some checks failed, so this may be incomplete:", ansiYellow, ansiBold) + " see below"
+	}
 	if len(notices) > 0 {
 		line += p.paint("  (notices: "+strings.Join(notices, ", ")+")", ansiDim)
 	}

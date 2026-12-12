@@ -41,8 +41,9 @@ func acquireLock(path string) (func() error, error) {
 
 // probeLock reports whether a running daemon holds the lock file at path,
 // and the pid that daemon wrote there (0 if unreadable). It never creates
-// the file: it tries a shared lock and releases it at once, so it needs
-// only read access and can't keep a daemon from starting.
+// the file and needs only read access: it tries a shared lock and releases
+// it at once. A daemon starting in that instant would find the lock taken
+// and exit; systemd starts it again.
 func probeLock(path string) (held bool, pid int, err error) {
 	f, err := os.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
