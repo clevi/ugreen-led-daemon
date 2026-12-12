@@ -32,6 +32,39 @@ systemd-run --unit=ugreen-led-daemon \
 
 See [DESIGN.md](./DESIGN.md) for architecture and deployment details.
 
+### Running on TrueNAS
+
+Each release also publishes `ugreen-led-daemon-truenas-start.sh`, which sets
+everything up and is safe to run at every boot. Run as root, it:
+
+1. writes `ugreen-led-daemon.env` from the settings you pass it;
+2. downloads the release's binary, unless the one there already matches,
+   and installs it only if its sha256 matches the one written into the
+   script;
+3. restarts the daemon as the transient systemd service `ugreen-led-daemon`;
+4. with `-u USER`, adds one alias line to that user's `~/.zshrc` (or
+   `~/.bashrc`), so `ugreen-led-daemon status` and
+   `sudo ugreen-led-daemon status` work without the full path.
+
+Each release writes its version and its binary's sha256 into the script,
+so checking the script's sha256 (listed in `SHA256SUMS`) checks the binary
+too.
+
+To set it up, put the script on a dataset, such as `/mnt/hdd/tools`, and add
+an Init/Shutdown Script (System > Advanced) of type Command, when Post Init,
+that runs it:
+
+```sh
+bash /mnt/hdd/tools/ugreen-led-daemon-truenas-start.sh -d /mnt/hdd/tools \
+  -u truenas_admin ULD_BAYS=SERIAL1,SERIAL2,,SERIAL4 ULD_NET_IF=enp4s0
+```
+
+TrueNAS limits the command to 1024 characters.
+[clevi/homelab-infra](https://github.com/clevi/homelab-infra/tree/main/nas)
+has a fuller example, managed with OpenTofu: its command also downloads and
+checks the script at boot. The script logs to the journal under
+`ugreen-led-daemon-start`.
+
 ### Checking the LEDs
 
 `ugreen-led-daemon status` checks drive health, temperatures, pools and links
