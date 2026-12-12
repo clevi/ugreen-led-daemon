@@ -14,6 +14,11 @@ Rules for any agent working in this repo.
   auditable against those guides.
 - **Tests:** every change to behavior comes with tests, and `go test ./...`
   passes. Tests never touch real hardware, `/dev/i2c-*` or the network.
+- **Tracking work:** follow
+  [WORKFLOW.md](https://github.com/clevi/agent-skills/blob/main/WORKFLOW.md)
+  (or `.agent-skills/WORKFLOW.md` if that checkout exists) for issues,
+  branches, pull requests and hand-offs. If you can't open either, tell Cole
+  before creating issues or pull requests.
 - **Workflow:** one goal per pull request, against `main`. Never push to
   `main` or force-push. Cole reviews and merges.
 - **Releases:** bump `VERSION` in its own pull request; merging it tags and
