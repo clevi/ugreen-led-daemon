@@ -349,6 +349,53 @@ func (d *daemon) apply(ctx context.Context, forceAll bool) error {
 	now := d.now()
 	night := d.cfg.Night.Contains(now)
 	params := d.cfg.LookParams()
+
+	var firstErr error
+	for _, u := range d.updates(now) {
+		d.log.StateChange(u.led, d.lastState[u.led], d.hasState[u.led], u.state)
+		d.hasState[u.led] = true
+		d.lastState[u.led] = u.state
+
+		look := params.Look(u.state, rules.Moment{BusyTicks: u.busyTicks, Night: night})
+		if !forceAll && d.hasLook[u.led] && d.lastLook[u.led] == look {
+			continue
+		}
+		if next, ok := d.nextRetry[u.led]; !forceAll && ok && d.now().Before(next) {
+			continue
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		key := "write:" + string(u.led)
+		if err := d.writer.Write(context.WithoutCancel(ctx), u.led, look); err != nil {
+			d.log.Error(key, err)
+			delay := d.retryDelay[u.led] * 2
+			if delay < time.Second {
+				delay = time.Second
+			}
+			maxDelay := max(time.Second, d.cfg.StatusInterval)
+			if delay > maxDelay {
+				delay = maxDelay
+			}
+			d.retryDelay[u.led] = delay
+			d.nextRetry[u.led] = d.now().Add(delay)
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		d.log.Clear(key)
+		delete(d.retryDelay, u.led)
+		delete(d.nextRetry, u.led)
+		d.hasLook[u.led] = true
+		d.lastLook[u.led] = look
+	}
+	return firstErr
+}
+
+// updates returns every LED's state from what the daemon knows at now, in
+// panel order: power, netdev, then the bays.
+func (d *daemon) updates(now time.Time) []ledUpdate {
 	thresh := d.cfg.Thresholds()
 
 	anyLinkUp := false
@@ -400,46 +447,5 @@ func (d *daemon) apply(ctx context.Context, forceAll bool) error {
 			busyTicks: effectiveBusyTicks(d.cfg.DiskActivity.Effect, d.diskBusyTicks[i], d.diskLastIO[i], now),
 		})
 	}
-
-	var firstErr error
-	for _, u := range updates {
-		d.log.StateChange(u.led, d.lastState[u.led], d.hasState[u.led], u.state)
-		d.hasState[u.led] = true
-		d.lastState[u.led] = u.state
-
-		look := params.Look(u.state, rules.Moment{BusyTicks: u.busyTicks, Night: night})
-		if !forceAll && d.hasLook[u.led] && d.lastLook[u.led] == look {
-			continue
-		}
-		if next, ok := d.nextRetry[u.led]; !forceAll && ok && d.now().Before(next) {
-			continue
-		}
-		if ctx.Err() != nil {
-			break
-		}
-		key := "write:" + string(u.led)
-		if err := d.writer.Write(context.WithoutCancel(ctx), u.led, look); err != nil {
-			d.log.Error(key, err)
-			delay := d.retryDelay[u.led] * 2
-			if delay < time.Second {
-				delay = time.Second
-			}
-			maxDelay := max(time.Second, d.cfg.StatusInterval)
-			if delay > maxDelay {
-				delay = maxDelay
-			}
-			d.retryDelay[u.led] = delay
-			d.nextRetry[u.led] = d.now().Add(delay)
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		d.log.Clear(key)
-		delete(d.retryDelay, u.led)
-		delete(d.nextRetry, u.led)
-		d.hasLook[u.led] = true
-		d.lastLook[u.led] = look
-	}
-	return firstErr
+	return updates
 }
