@@ -313,13 +313,21 @@ deliberate exception to Google's Go best-practices `snake_case` flag rule.
   - `internal/leds/`: the LED interface, the CLI writer, and a fake for tests.
   - `truenas/`: the TrueNAS start script, `bake.sh` for releases, and their
     offline test (fakes for systemd, curl and users).
+  - `release/`: `version.sh`, which reads `VERSION`, and its test.
 - **Tests:** table tests for every rule in the README, and parsers tested on
   captured `zpool status`, `smartctl` and `/proc` output in `testdata/`. No
   test touches real hardware.
 - **CI:** `gofmt`, `go vet`, `staticcheck`, `go test`, the static build and
   `markdownlint-cli2` on every pull request.
-- **Releases:** tagging `vX.Y.Z` builds the binary and publishes it with a
-  `SHA256SUMS` file on the GitHub release.
+- **Releases:** `VERSION` holds the current release tag, such as
+  `v0.1.0-rc4`. To release, change it in a pull request. When that merges,
+  the release workflow tags the merge commit, then builds the binary and
+  publishes it with the TrueNAS start script and a `SHA256SUMS` file on the
+  GitHub release. The tagging is part of the release workflow, because a tag
+  pushed by a workflow doesn't start other workflows. A merge that leaves
+  `VERSION` at an existing tag releases nothing. A tag pushed by hand still
+  works, but must match `VERSION` at its commit. `release/version.sh` reads
+  and checks `VERSION`, and CI runs it on every pull request.
 
 ## Build plan
 
@@ -344,8 +352,9 @@ Each step is its own pull request, with tests, and leaves `main` working.
    exists, the two timers, write-only-on-change,
    `--once`, `--dry-run`, logging with repeated-error summaries, the lock
    file and `SIGTERM`.
-7. **Release:** a tag `vX.Y.Z` workflow that builds the static binary and
-   publishes it with the TrueNAS start script and `SHA256SUMS`.
+7. **Release:** a workflow that tags a merge changing `VERSION` (or takes a
+   tag pushed by hand), builds the static binary and publishes it with the
+   TrueNAS start script and `SHA256SUMS`.
 8. **Deploy on Cole's NAS:** in
    [clevi/homelab-infra](https://github.com/clevi/homelab-infra), an init
    script that downloads the pinned start script and runs it.

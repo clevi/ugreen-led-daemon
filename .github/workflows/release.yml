@@ -1,21 +1,67 @@
 name: Release
 
+# Publishes a release in two cases:
+# - A merge to main changes VERSION. The tag job then creates the tag named
+#   in VERSION on that commit, unless it exists. It has to happen here: a
+#   tag pushed by a workflow doesn't start other workflows.
+# - Someone pushes a vX.Y.Z tag by hand. It must match VERSION.
 on:
   push:
+    branches: [main]
+    paths: [VERSION]
     tags:
       - "v[0-9]*.[0-9]*.[0-9]*"
 
 permissions:
   contents: read
 
+# One release at a time, never cancelled halfway.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
-  build:
+  tag:
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 0
+
+      - name: Pick or create the release tag
+        id: tag
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == tag ]]; then
+            echo "tag=${GITHUB_REF_NAME}" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          version="$(release/version.sh)"
+          if git rev-parse -q --verify "refs/tags/${version}" > /dev/null; then
+            echo "::notice::${version} is already tagged, so there's nothing to release. Bump VERSION to release."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "${version}" -m "Release ${version}" "${GITHUB_SHA}"
+          git push origin "refs/tags/${version}"
+          echo "tag=${version}" >> "${GITHUB_OUTPUT}"
+
+  build:
+    needs: tag
+    if: needs.tag.outputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ needs.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ needs.tag.outputs.tag }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -26,12 +72,18 @@ jobs:
 
       - name: Validate release tag
         run: |
-          if [[ ! "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "invalid release tag '${GITHUB_REF_NAME}': expected vX.Y.Z or vX.Y.Z-prerelease" >&2
+          if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "invalid release tag '${TAG}': expected vX.Y.Z or vX.Y.Z-prerelease" >&2
             exit 1
           fi
-          if ! git merge-base --is-ancestor "${GITHUB_SHA}" origin/main; then
-            echo "refusing to release '${GITHUB_REF_NAME}' (${GITHUB_SHA}): commit is not on origin/main" >&2
+          commit="$(git rev-parse HEAD)"
+          if ! git merge-base --is-ancestor "${commit}" origin/main; then
+            echo "refusing to release '${TAG}' (${commit}): commit is not on origin/main" >&2
+            exit 1
+          fi
+          version="$(release/version.sh)"
+          if [[ "${version}" != "${TAG}" ]]; then
+            echo "refusing to release '${TAG}': VERSION at that commit says '${version}'" >&2
             exit 1
           fi
 
@@ -53,10 +105,11 @@ jobs:
       - name: Run tests
         run: go test -race ./...
 
-      - name: Check the TrueNAS start script
+      - name: Check the scripts
         run: |
-          shellcheck truenas/*.sh
+          shellcheck truenas/*.sh release/*.sh
           truenas/start_test.sh
+          release/version_test.sh
 
       - name: Build static Linux binary
         env:
@@ -66,13 +119,13 @@ jobs:
         run: |
           mkdir -p dist
           go build -trimpath \
-            -ldflags "-s -w -X main.version=${GITHUB_REF_NAME}" \
+            -ldflags "-s -w -X main.version=${TAG}" \
             -o dist/ugreen-led-daemon-linux-amd64 \
             ./cmd/ugreen-led-daemon
 
       - name: Bake the TrueNAS start script
         run: |
-          truenas/bake.sh "${GITHUB_REF_NAME}" \
+          truenas/bake.sh "${TAG}" \
             dist/ugreen-led-daemon-linux-amd64 \
             dist/ugreen-led-daemon-truenas-start.sh
           (cd dist && sha256sum ugreen-led-daemon-linux-amd64 \
@@ -81,7 +134,7 @@ jobs:
       - name: Verify binary version
         run: |
           got="$(./dist/ugreen-led-daemon-linux-amd64 --version)"
-          want="ugreen-led-daemon ${GITHUB_REF_NAME}"
+          want="ugreen-led-daemon ${TAG}"
           if [[ "${got}" != "${want}" ]]; then
             echo "version mismatch: got '${got}', want '${want}'" >&2
             exit 1
@@ -98,10 +151,12 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: build
+    needs: [tag, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      TAG: ${{ needs.tag.outputs.tag }}
     steps:
       - name: Download release artifacts
         uses: actions/download-artifact@v8
@@ -119,13 +174,13 @@ jobs:
         run: |
           args=(
             --verify-tag
-            --title "${GITHUB_REF_NAME}"
+            --title "${TAG}"
             --generate-notes
           )
-          if [[ "${GITHUB_REF_NAME%%+*}" == *-* ]]; then
+          if [[ "${TAG%%+*}" == *-* ]]; then
             args+=(--prerelease)
           fi
-          gh release create "${GITHUB_REF_NAME}" \
+          gh release create "${TAG}" \
             dist/ugreen-led-daemon-linux-amd64 \
             dist/ugreen-led-daemon-truenas-start.sh \
             dist/SHA256SUMS \

@@ -16,6 +16,9 @@ Rules for any agent working in this repo.
   passes. Tests never touch real hardware, `/dev/i2c-*` or the network.
 - **Workflow:** one goal per pull request, against `main`. Never push to
   `main` or force-push. Cole reviews and merges.
+- **Releases:** bump `VERSION` in its own pull request; merging it tags and
+  publishes the release ([DESIGN.md](./DESIGN.md#code-and-releases)). Don't
+  push tags.
 - **Docs:** plain English a junior engineer can follow; keep the README's
   tables in step with the code.
 - **Commits:** add your co-author trailer.
