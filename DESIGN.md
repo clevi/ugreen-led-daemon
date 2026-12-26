@@ -322,7 +322,7 @@ deliberate exception to Google's Go best-practices `snake_case` flag rule.
 - **CI:** `gofmt`, `go vet`, `staticcheck`, `go test`, the static build and
   `markdownlint-cli2` on every pull request.
 - **Releases:** `VERSION` holds the current release tag, such as
-  `v0.1.0-rc4`. To release, change it in a pull request. When that merges,
+  `v0.1.0-rc5`. To release, change it in a pull request. When that merges,
   the release workflow tags the merge commit, then builds the binary and
   publishes it with the TrueNAS start script and a `SHA256SUMS` file on the
   GitHub release. The tagging is part of the release workflow, because a tag
