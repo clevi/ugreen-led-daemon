@@ -398,11 +398,10 @@ func (d *daemon) apply(ctx context.Context, forceAll bool) error {
 func (d *daemon) updates(now time.Time) []ledUpdate {
 	thresh := d.cfg.Thresholds()
 
-	anyLinkUp := false
+	linksUp := 0
 	for _, iface := range d.cfg.NetIfs {
 		if d.linkUp[iface] {
-			anyLinkUp = true
-			break
+			linksUp++
 		}
 	}
 
@@ -416,7 +415,7 @@ func (d *daemon) updates(now time.Time) []ledUpdate {
 		ledUpdate{led: leds.Power, state: rules.PowerState(pools)},
 		ledUpdate{
 			led:       leds.Netdev,
-			state:     rules.NetState(anyLinkUp),
+			state:     rules.NetState(linksUp, len(d.cfg.NetIfs)),
 			busyTicks: effectiveBusyTicks(d.cfg.NetActivity.Effect, d.netBusyTicks, d.netLastIO, now),
 		},
 	)

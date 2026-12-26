@@ -53,7 +53,7 @@ settings, with no I/O, so the rules in the README can be tested exhaustively.
 | ZFS device state | `zpool status -LP`: the state of the drive's partition in any pool | `FAULT`, `UNUSED`, `OK` |
 | Pool state, scrub, resilver | `zpool status -LP`: each pool's state, scan and errors lines | Power `FAULT`, `RESILVER`, `SCRUB` |
 | Temperature | `smartctl --nocheck=standby --json --attributes /dev/<disk>`: `temperature.current` | `HOT`, `WARM` |
-| Link | `/sys/class/net/<if>/operstate` | Network `DOWN`, `UP` |
+| Link | `/sys/class/net/<if>/operstate` | Network `DOWN`, `DEGRADED`, `UP` |
 | Disk activity | `/proc/diskstats`: reads and writes completed | Bay activity |
 | Network activity | `/sys/class/net/<if>/statistics/{rx,tx}_packets` | Network activity |
 
@@ -96,8 +96,9 @@ For each LED, in order:
 1. **State:** the first state in the README's priority table whose condition
    holds.
 2. **Activity:** if the state allows activity (`OK`, `WARM`, `HOT`, `UNUSED`,
-   `UP`) and there was I/O this tick, the activity color and effect replace
-   the state's. `state` as the activity color keeps the state's color.
+   `DEGRADED`, `UP`) and there was I/O this tick, the activity color and effect
+   replace the state's. `state` as the activity color keeps the state's color,
+   and network `DEGRADED` always keeps it, so traffic can't hide the warning.
 3. **Brightness:** `ULD_BRIGHTNESS`, or during night mode
    `ULD_NIGHT_BRIGHTNESS` for states below `ULD_NIGHT_OVERRIDE_LEVEL`.
 
@@ -230,7 +231,8 @@ values in the README:
 
 - `ULD_BAYS` has 1 to 8 entries, at least one non-empty, with no serial twice.
 - `ULD_NET_IF` has at least one interface; interfaces that don't exist are
-  an error at startup (a link that later drops is `DOWN`, not an error).
+  an error at startup (a link that later drops shows as `DEGRADED` or
+  `DOWN`, not an error).
 - `ULD_CLI`, if set, is an absolute path.
 - `ULD_TEMP_WARM` is below `ULD_TEMP_HOT`.
 - Brightness values are 0 to 255; timings are whole numbers from 1 to

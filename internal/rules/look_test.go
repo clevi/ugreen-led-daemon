@@ -33,6 +33,7 @@ func TestLookDefaults(t *testing.T) {
 		DiskUnused:    {blue, Solid, 128},
 		DiskOK:        {green, Solid, 128},
 		NetDown:       {red, Blink, 128},
+		NetDegraded:   {orange, Solid, 128},
 		NetUp:         {Color{255, 255, 255}, Solid, 128},
 		PowerFault:    {red, Blink, 128},
 		PowerResilver: {yellow, Breath, 128},
@@ -80,6 +81,14 @@ func TestLookActivity(t *testing.T) {
 		{"flicker: second busy tick is lit", Activity{Color: cyan, Effect: ActivityFlicker}, DiskOK, Moment{BusyTicks: 2}, Look{cyan, Solid, 128}},
 		{"flicker: third busy tick is dark", Activity{Color: cyan, Effect: ActivityFlicker}, DiskOK, Moment{BusyTicks: 3}, Look{}},
 		{"flicker: lit tick keeps state color", Activity{KeepColor: true, Effect: ActivityFlicker}, DiskUnused, Moment{BusyTicks: 4}, Look{blue, Solid, 128}},
+
+		// A degraded link shows activity, always in its own color.
+		{"blink on DEGRADED", Activity{KeepColor: true, Effect: ActivityBlink}, NetDegraded, busy, Look{orange, Blink, 128}},
+		{"blink on DEGRADED ignores activity color", Activity{Color: cyan, Effect: ActivityBlink}, NetDegraded, busy, Look{orange, Blink, 128}},
+		{"flicker on DEGRADED: dark tick", Activity{Color: cyan, Effect: ActivityFlicker}, NetDegraded, busy, Look{}},
+		{"flicker on DEGRADED: lit tick is orange", Activity{Color: cyan, Effect: ActivityFlicker}, NetDegraded, Moment{BusyTicks: 2}, Look{orange, Solid, 128}},
+		{"activity color off doesn't darken DEGRADED", Activity{Color: Off, Effect: ActivityBlink}, NetDegraded, busy, Look{orange, Blink, 128}},
+		{"off doesn't show I/O on DEGRADED", Activity{Color: cyan, Effect: ActivityOff}, NetDegraded, busy, Look{orange, Solid, 128}},
 
 		// Activity never shows on a fault, an empty bay, a down link or
 		// the power LED.
@@ -175,6 +184,8 @@ func TestLookNight(t *testing.T) {
 		{"warning is dimmed below error", LevelError, 16, DiskHot, night, Look{orange, Solid, 16}},
 		{"error keeps brightness", LevelError, 16, DiskFault, night, Look{red, Blink, 128}},
 		{"net DOWN keeps brightness", LevelError, 16, NetDown, night, Look{red, Blink, 128}},
+		{"net DEGRADED is dimmed below error", LevelError, 16, NetDegraded, night, Look{orange, Solid, 16}},
+		{"warning override keeps net DEGRADED", LevelWarning, 16, NetDegraded, night, Look{orange, Solid, 128}},
 		{"power FAULT keeps brightness", LevelError, 16, PowerFault, night, Look{red, Blink, 128}},
 		{"warning override keeps warning", LevelWarning, 16, DiskHot, night, Look{orange, Solid, 128}},
 		{"warning override dims notice", LevelWarning, 16, PowerScrub, night, Look{Color{255, 255, 255}, Breath, 16}},

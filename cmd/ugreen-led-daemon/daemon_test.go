@@ -718,3 +718,67 @@ func TestDaemonLoopCancelDuringStartupLogsNoErrors(t *testing.T) {
 		t.Errorf("canceled startup writes = %d, want 0", fake.Writes())
 	}
 }
+
+// TestDaemonOneLinkDown pulls one of two cables, with traffic still flowing
+// on the other, and plugs it back in.
+func TestDaemonOneLinkDown(t *testing.T) {
+	cfg := mustLoadConfig(t,
+		"ULD_BAYS=A1",
+		"ULD_NET_IF=eth0,eth1",
+		"ULD_NET_ACTIVITY_COLOR=cyan",
+	)
+	netFS := newMutableFS(map[string]string{
+		"eth0/operstate":             "up\n",
+		"eth0/statistics/rx_packets": "100\n",
+		"eth0/statistics/tx_packets": "50\n",
+		"eth1/operstate":             "up\n",
+		"eth1/statistics/rx_packets": "100\n",
+		"eth1/statistics/tx_packets": "50\n",
+	})
+	var fake leds.Fake
+	var logBuf bytes.Buffer
+	now := time.Date(2026, 12, 11, 14, 0, 0, 0, time.UTC)
+	deps := fakeHostDeps(t, &fake)
+	deps.netFS = netFS
+	deps.now = func() time.Time { return now }
+
+	d := newDaemon(cfg, &fake, deps, newLogger(&logBuf, deps.now))
+	ctx := context.Background()
+	d.mergeStatus(d.collectStatus(ctx))
+	if err := d.apply(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	d.primeActivity()
+
+	white := rules.Color{R: 255, G: 255, B: 255}
+	orange := rules.Color{R: 255, G: 128}
+	tick := func(step string, want rules.Look) {
+		t.Helper()
+		// Past blinkHold, so earlier traffic doesn't keep the LED blinking.
+		now = now.Add(2 * blinkHold)
+		d.checkActivity()
+		if err := d.apply(ctx, false); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := fake.Look(leds.Netdev); got != want {
+			t.Errorf("%s: netdev look = %v, want %v", step, got, want)
+		}
+	}
+
+	tick("both linked", rules.Look{Color: white, Effect: rules.Solid, Brightness: 128})
+
+	netFS.set("eth1/operstate", "down\n")
+	tick("eth1 pulled", rules.Look{Color: orange, Effect: rules.Solid, Brightness: 128})
+
+	netFS.set("eth0/statistics/rx_packets", "105\n")
+	tick("traffic on eth0", rules.Look{Color: orange, Effect: rules.Blink, Brightness: 128})
+
+	netFS.set("eth1/operstate", "up\n")
+	tick("eth1 back", rules.Look{Color: white, Effect: rules.Solid, Brightness: 128})
+
+	for _, want := range []string{"netdev: UP -> DEGRADED\n", "netdev: DEGRADED -> UP\n"} {
+		if !strings.Contains(logBuf.String(), want) {
+			t.Errorf("log = %q, want it to contain %q", logBuf.String(), want)
+		}
+	}
+}

@@ -203,12 +203,37 @@ func TestStatusChecksFail(t *testing.T) {
 		t.Fatalf("status exit code = %d, want 0", code)
 	}
 	for _, want := range []string{
-		"power   FAULT  red blink    pool health unknown\n",
-		"netdev  UP     white solid  eth0 up · eth9 missing\n",
-		"disk1   FAULT  red blink    A1 · drive list unavailable\n",
+		"power   FAULT     red blink     pool health unknown\n",
+		"netdev  DEGRADED  orange solid  eth0 up · eth9 missing\n",
+		"disk1   FAULT     red blink     A1 · drive list unavailable\n",
 		"! Listing drives failed: running lsblk: command not found\n",
 		"! Reading pool health failed: running zpool status: command not found\n",
 		"! Interface eth9 in ULD_NET_IF doesn't exist, so the daemon won't start.\n",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("status stdout =\n%s\nwant it to contain %q", stdout, want)
+		}
+	}
+}
+
+func TestStatusOneLinkDown(t *testing.T) {
+	deps := statusDeps(t, "ULD_BAYS=A1\nULD_NET_IF=eth0,eth1\n")
+	deps.netFS = fstest.MapFS{
+		"eth0/operstate":             &fstest.MapFile{Data: []byte("up\n")},
+		"eth0/statistics/rx_packets": &fstest.MapFile{Data: []byte("100\n")},
+		"eth0/statistics/tx_packets": &fstest.MapFile{Data: []byte("50\n")},
+		"eth1/operstate":             &fstest.MapFile{Data: []byte("down\n")},
+		"eth1/statistics/rx_packets": &fstest.MapFile{Data: []byte("0\n")},
+		"eth1/statistics/tx_packets": &fstest.MapFile{Data: []byte("0\n")},
+	}
+
+	code, stdout, _ := runStatusCmd(t, deps, nil)
+	if code != 0 {
+		t.Fatalf("status exit code = %d, want 0", code)
+	}
+	for _, want := range []string{
+		"●  netdev  DEGRADED  orange solid  eth0 up · eth1 down\n",
+		"✗ Needs attention: netdev DEGRADED\n",
 	} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("status stdout =\n%s\nwant it to contain %q", stdout, want)

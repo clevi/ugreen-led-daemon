@@ -44,6 +44,7 @@ const (
 	DiskOK
 
 	NetDown
+	NetDegraded
 	NetUp
 
 	PowerFault
@@ -74,8 +75,9 @@ var stateInfos = [numStates]stateInfo{
 	DiskUnused: {GroupDisk, "UNUSED", LevelNotice, Style{Color{0, 0, 255}, Solid}, true},
 	DiskOK:     {GroupDisk, "OK", LevelOK, Style{Color{0, 255, 0}, Solid}, true},
 
-	NetDown: {GroupNet, "DOWN", LevelError, Style{Color{255, 0, 0}, Blink}, false},
-	NetUp:   {GroupNet, "UP", LevelOK, Style{white, Solid}, true},
+	NetDown:     {GroupNet, "DOWN", LevelError, Style{Color{255, 0, 0}, Blink}, false},
+	NetDegraded: {GroupNet, "DEGRADED", LevelWarning, Style{Color{255, 128, 0}, Solid}, true},
+	NetUp:       {GroupNet, "UP", LevelOK, Style{white, Solid}, true},
 
 	PowerFault:    {GroupPower, "FAULT", LevelError, Style{Color{255, 0, 0}, Blink}, false},
 	PowerResilver: {GroupPower, "RESILVER", LevelWarning, Style{Color{255, 255, 0}, Breath}, false},

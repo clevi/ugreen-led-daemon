@@ -132,7 +132,13 @@ condition is true. Priorities are fixed. Every state has a **level**, used by
 | Priority | State | Condition | Level | Color | Effect |
 | --- | --- | --- | --- | --- | --- |
 | 1 | `DOWN` | None of the listed interfaces has a link | `error` | `red` | `blink` |
-| 2 | `UP` | At least one listed interface has a link | `ok` | `white` | `solid` |
+| 2 | `DEGRADED` | Some, but not all, of the listed interfaces have a link | `warning` | `orange` | `solid` |
+| 3 | `UP` | Every listed interface has a link | `ok` | `white` | `solid` |
+
+List only interfaces that should have a link: an unused port in `ULD_NET_IF`
+keeps the LED `DEGRADED`. For a bond, list its ports rather than the bond,
+which stays up while one of its ports does. `ugreen-led-daemon status` names
+the interface that's down.
 
 ### Power (`power`)
 
@@ -146,8 +152,11 @@ condition is true. Priorities are fixed. Every state has a **level**, used by
 ### Activity
 
 Disk I/O and network traffic show on top of the current state, but only on
-bay `OK`, `WARM`, `HOT` and `UNUSED` and network `UP`. A fault, an empty bay or
-a down link never shows activity, so activity can't hide a problem.
+bay `OK`, `WARM`, `HOT` and `UNUSED` and network `DEGRADED` and `UP`. A fault,
+an empty bay or a `DOWN` network never shows activity, so activity can't hide a
+problem. On `DEGRADED`, activity keeps the state's color whatever
+`ULD_NET_ACTIVITY_COLOR` says, so traffic on the remaining links can't hide the
+warning.
 
 | Effect | Looks like |
 | --- | --- |
@@ -207,7 +216,7 @@ Activity has its own pair per LED group:
 | --- | --- | --- |
 | `ULD_DISK_ACTIVITY_COLOR` | `state` | Color while there's disk I/O. `state` keeps the bay's current color. |
 | `ULD_DISK_ACTIVITY_EFFECT` | `blink` | `blink`, `flicker` or `off` |
-| `ULD_NET_ACTIVITY_COLOR` | `state` | The same, for network traffic |
+| `ULD_NET_ACTIVITY_COLOR` | `state` | The same, for network traffic. `DEGRADED` always keeps its own color. |
 | `ULD_NET_ACTIVITY_EFFECT` | `blink` | |
 
 ### Brightness and timing
@@ -234,7 +243,9 @@ All times are whole milliseconds, from 1 to 86400000 (one day). For
 | `ULD_NIGHT_OVERRIDE_LEVEL` | `error` | States at this level or above keep `ULD_BRIGHTNESS` at night. `none` dims everything. |
 
 For example, `ULD_NIGHT_BRIGHTNESS=0` with the default override level keeps the
-panel dark at night unless a drive fails, a link goes down or a pool degrades.
+panel dark at night unless a drive fails, every listed link goes down or a pool
+degrades. One of several links going down is only a `warning`, so it stays dark
+too.
 
 ## Credits
 

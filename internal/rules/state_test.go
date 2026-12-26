@@ -105,8 +105,8 @@ func TestStatesMatchREADME(t *testing.T) {
 
 func TestShowsActivity(t *testing.T) {
 	// The README: activity shows only on bay OK, WARM, HOT and UNUSED and
-	// network UP.
-	want := map[State]bool{DiskOK: true, DiskWarm: true, DiskHot: true, DiskUnused: true, NetUp: true}
+	// network DEGRADED and UP.
+	want := map[State]bool{DiskOK: true, DiskWarm: true, DiskHot: true, DiskUnused: true, NetDegraded: true, NetUp: true}
 	for _, s := range States() {
 		if got := s.ShowsActivity(); got != want[s] {
 			t.Errorf("%v.ShowsActivity() = %v, want %v", s, got, want[s])
@@ -121,7 +121,7 @@ func TestStateString(t *testing.T) {
 		NetDown:       "NET_DOWN",
 		PowerResilver: "POWER_RESILVER",
 		State(-1):     "State(-1)",
-		numStates:     "State(12)",
+		numStates:     "State(13)",
 	}
 	for s, want := range tests {
 		if got := s.String(); got != want {
