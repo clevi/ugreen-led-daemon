@@ -51,11 +51,23 @@ func TestBayState(t *testing.T) {
 }
 
 func TestNetState(t *testing.T) {
-	if got := NetState(false); got != NetDown {
-		t.Errorf("NetState(false) = %v, want %v", got, NetDown)
+	tests := []struct {
+		up, listed int
+		want       State
+	}{
+		// One interface is only ever DOWN or UP.
+		{0, 1, NetDown},
+		{1, 1, NetUp},
+
+		{0, 2, NetDown},
+		{1, 2, NetDegraded},
+		{2, 2, NetUp},
+		{2, 3, NetDegraded},
 	}
-	if got := NetState(true); got != NetUp {
-		t.Errorf("NetState(true) = %v, want %v", got, NetUp)
+	for _, tc := range tests {
+		if got := NetState(tc.up, tc.listed); got != tc.want {
+			t.Errorf("NetState(%d, %d) = %v, want %v", tc.up, tc.listed, got, tc.want)
+		}
 	}
 }
 

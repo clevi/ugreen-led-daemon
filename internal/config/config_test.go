@@ -375,9 +375,9 @@ func TestNamesMatchREADME(t *testing.T) {
 			t.Errorf("setting %s isn't in the README", n)
 		}
 	}
-	// 6 hardware and temperature, 24 per-state, 4 activity, 5 timing, 4
+	// 6 hardware and temperature, 26 per-state, 4 activity, 5 timing, 4
 	// night.
-	if got, want := len(names), 43; got != want {
+	if got, want := len(names), 45; got != want {
 		t.Errorf("len(Names()) = %d, want %d", got, want)
 	}
 }

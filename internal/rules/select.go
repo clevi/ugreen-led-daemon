@@ -59,13 +59,16 @@ func BayState(b Bay, t Thresholds) State {
 	return DiskOK
 }
 
-// NetState returns the network LED's state, given whether at least one
-// listed interface has a link.
-func NetState(anyLinkUp bool) State {
-	if anyLinkUp {
-		return NetUp
+// NetState returns the network LED's state, given how many interfaces are
+// listed and how many of those have a link.
+func NetState(up, listed int) State {
+	switch {
+	case up == 0:
+		return NetDown
+	case up < listed:
+		return NetDegraded
 	}
-	return NetDown
+	return NetUp
 }
 
 // Pools is what the power LED shows, summed over every pool.

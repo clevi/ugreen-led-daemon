@@ -52,7 +52,12 @@ func (p Params) Look(s State, m Moment) Look {
 		style = s.DefaultStyle()
 	}
 	if m.BusyTicks > 0 && s.ShowsActivity() {
-		style = p.activity(s.Group()).apply(style, m.BusyTicks)
+		activity := p.activity(s.Group())
+		if s == NetDegraded {
+			// Another activity color would paint over the warning.
+			activity.KeepColor = true
+		}
+		style = activity.apply(style, m.BusyTicks)
 	}
 
 	brightness := p.Brightness
