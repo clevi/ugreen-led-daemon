@@ -19,8 +19,6 @@ Rules for any agent working in this repo.
   (or `.agent-skills/WORKFLOW.md` if that checkout exists) for issues,
   branches, pull requests and hand-offs. If you can't open either, tell Cole
   before creating issues or pull requests.
-- **Workflow:** one goal per pull request, against `main`. Never push to
-  `main` or force-push. Cole reviews and merges.
 - **Releases:** bump `VERSION` in its own pull request; merging it tags and
   publishes the release ([DESIGN.md](./DESIGN.md#code-and-releases)). Don't
   push tags.
